@@ -8,6 +8,11 @@ pub fn build(b: *std.Build) void {
     else
         (b.lazyDependency("otpz", .{ .target = target, .optimize = optimize }) orelse return).module("otpz");
     mod.addImport("otpz", otpz);
+    if (target.result.os.tag == .macos) {
+        mod.linkFramework("SystemConfiguration", .{});
+        mod.linkFramework("CoreFoundation", .{});
+    }
+    mod.addCSourceFile(.{ .file = b.path("src/wireguard.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     mod.addCSourceFile(.{ .file = b.path("src/io.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     mod.addCSourceFile(.{ .file = b.path("src/redact.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     mod.linkSystemLibrary("libpcre2-8", .{ .use_pkg_config = .force });

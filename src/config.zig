@@ -122,7 +122,7 @@ const Sections = struct {
     clients: []const Client = &.{},
     credential_pools: []const Pool = &.{},
 };
-const Document = struct { admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null }, include: []const Str = &.{}, gateway: Sections };
+const Document = struct { admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null, wireguard: ?struct { service_id: Str, address: Str } = null }, include: []const Str = &.{}, gateway: Sections };
 
 pub fn match(pattern: Str, name: Str) bool {
     if (std.mem.endsWith(u8, pattern, "*")) return std.mem.startsWith(u8, name, pattern[0 .. pattern.len - 1]);
@@ -192,6 +192,8 @@ pub const Config = struct {
     source: Str = "",
     usage_db: ?[:0]const u8 = null,
     port: u16,
+    wg_service: [:0]const u8 = "",
+    wg_address: u32 = 0,
     data: Sections,
     hashes: []const [32]u8 = &.{},
     runtime: []RuntimePool = &.{},
@@ -368,6 +370,27 @@ pub fn load(a: Alloc, io: std.Io, path: Str, bind_keys: bool) !Config {
     }
     if (doc.server.http_port == 0) return error.InvalidPort;
     var cfg = Config{ .port = doc.server.http_port orelse 0, .socket = try a.dupeSentinel(u8, doc.server.unix_socket, 0), .data = g };
+    if (doc.server.wireguard) |wg| {
+        if (@import("builtin").os.tag != .macos or cfg.port == 0 or wg.service_id.len != 36) return error.InvalidWireGuard;
+        for (wg.service_id, 0..) |c, i| {
+            switch (i) {
+                8, 13, 18, 23 => if (c != '-') return error.InvalidWireGuard,
+                else => if (!std.ascii.isHex(c)) return error.InvalidWireGuard,
+            }
+        }
+        cfg.wg_service = try a.dupeSentinel(u8, wg.service_id, 0);
+        var octets = std.mem.splitScalar(u8, wg.address, '.');
+        for (0..4) |_| {
+            const part = octets.next() orelse return error.InvalidWireGuard;
+            if (part.len == 0 or part.len > 3 or (part.len > 1 and part[0] == '0')) return error.InvalidWireGuard;
+            for (part) |c| if (!std.ascii.isDigit(c)) return error.InvalidWireGuard;
+            const value = std.fmt.parseInt(u8, part, 10) catch return error.InvalidWireGuard;
+            cfg.wg_address = (cfg.wg_address << 8) | value;
+        }
+        const ip = cfg.wg_address;
+        const private = ip >> 24 == 10 or ip >> 20 == 0xac1 or ip >> 16 == 0xc0a8;
+        if (octets.next() != null or !private or ip & 255 == 0 or ip & 255 == 255) return error.InvalidWireGuard;
+    }
     if (doc.usage_db) |db| {
         if (db.len < 2 or db[0] != '/' or std.mem.indexOfScalar(u8, db, 0) != null or eq(db, cfg.socket)) return error.InvalidDatabase;
         cfg.usage_db = try a.dupeSentinel(u8, db, 0);

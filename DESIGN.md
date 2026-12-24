@@ -72,9 +72,15 @@ CLI decisions report provider/credential labels only. Local failures use HTTP
 413 (size), 502 (upstream), or 503 (capacity). No response replay.
 ## 8D: listeners and upstream policy
 
-`server.http_port` (1–65535) binds **127.0.0.1 only**. `server.unix_socket`
-may be used instead or in addition. Startup fails if any requested listener
-fails. Both accept the same authenticated requests. HTTP is plaintext locally;
+`server.http_port` (1–65535) always binds 127.0.0.1. `server.unix_socket`
+may be used instead or in addition. Failure of either configured local listener
+prevents startup. The optional macOS WireGuard listener uses the same port and
+authentication. It checks the VPN service UUID, WireGuard subtype, connected
+utun, private IPv4 and /24 mask about every two seconds. A single IP_BOUND_IF
+listener is duplicated into worker loops; generation changes retire the old
+descriptors without closing an fd under a poll. Admission checks the peer /24
+and inherited interface scope before allocating a stream. Loss of the tunnel
+stops new VPN admissions, not loopback traffic. HTTP is plaintext locally;
 no public binding, inbound TLS termination, browser CORS or unauthenticated mode.
 Do not publish it via a reverse proxy without separately securing that boundary.
 

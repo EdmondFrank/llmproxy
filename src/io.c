@@ -458,11 +458,16 @@ static void completions(struct loop *loop) {
     }
 }
 
-static void admit(struct loop *loop, int source) {
+extern unsigned wg_generation(void);
+extern int wg_snapshot(unsigned *generation, unsigned *index, uint32_t *address);
+extern bool wg_peer(int fd, unsigned index, uint32_t address);
+
+static void admit(struct loop *loop, int source, unsigned index, uint32_t address) {
     // Small batches keep established transfers moving during an accept storm.
     for (int i = 0; i < 8 && loop->count < SLOTS && !atomic_load(&draining); i++) {
         int fd = accept(source, NULL, NULL);
         if (fd < 0) break;
+        if (index && !wg_peer(fd, index, address)) { close(fd); continue; }
         // Return the 80 KiB header/output region to the OS on disconnect.
         // Anonymous pages are zero-filled lazily; most SSE frames touch only one.
         struct stream *s = mmap(NULL, sizeof *s, PROT_READ | PROT_WRITE,
@@ -488,7 +493,10 @@ static void *run(void *arg) {
         curl_multi_cleanup(loop.multi);
         loop.multi = NULL;
     }
-    struct curl_waitfd fds[SLOTS + 2];
+    struct curl_waitfd fds[SLOTS + 3];
+    int tunnel = -1;
+    unsigned generation = 0, index = 0;
+    uint32_t address = 0;
     while (loop.multi && !stop) {
         int running;
         if (curl_multi_perform(loop.multi, &running) != CURLM_OK) break;
@@ -504,6 +512,11 @@ static void *run(void *arg) {
             if (((s->phase == READING || s->end || s->converted) && now >= s->deadline) || !flush(s))
                 discard(&loop, i);
         }
+        // Each loop owns a duplicate; the monitor never closes a polled fd.
+        if (generation != wg_generation()) {
+            if (tunnel >= 0) close(tunnel);
+            tunnel = wg_snapshot(&generation, &index, &address);
+        }
         unsigned count = loop.count;
         for (unsigned i = 0; i < count; i++) {
             struct stream *s = loop.slots[i];
@@ -513,6 +526,7 @@ static void *run(void *arg) {
         const unsigned clients = count;
         if (clients < SLOTS && !atomic_load(&draining)) {
             if (listener >= 0) fds[count++] = (struct curl_waitfd){.fd = listener, .events = CURL_WAIT_POLLIN};
+            if (tunnel >= 0) fds[count++] = (struct curl_waitfd){.fd = tunnel, .events = CURL_WAIT_POLLIN};
             if (tcp_listener >= 0) fds[count++] = (struct curl_waitfd){.fd = tcp_listener, .events = CURL_WAIT_POLLIN};
         }
         int ready;
@@ -523,8 +537,13 @@ static void *run(void *arg) {
             // One request per socket: further readability means EOF or pipelining.
             if (s->phase != READING || !receive_request(s)) discard(&loop, i);
         }
-        for (unsigned j = clients; j < count; j++) if (fds[j].revents) admit(&loop, fds[j].fd);
+        for (unsigned j = clients; j < count; j++) {
+            if (!(fds[j].revents & CURL_WAIT_POLLIN)) continue;
+            if (fds[j].fd != tunnel) admit(&loop, fds[j].fd, 0, 0);
+            else if (generation == wg_generation()) admit(&loop, tunnel, index, address);
+        }
     }
+    if (tunnel >= 0) close(tunnel);
     while (loop.count) discard(&loop, loop.count - 1);
     if (loop.multi) curl_multi_cleanup(loop.multi);
     atomic_store(&worker->done, true);

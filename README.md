@@ -1,5 +1,7 @@
 # llmproxy — standalone Zig + otpz LLM gateway
 
+[User guide and quickstart](GUIDE.md) · [Agent instructions](AGENTS.md) · [Design](DESIGN.md)
+
 Requires Zig 0.17, libcurl, SQLite 3 (JSON support), pthreads, pkg-config and PCRE2 (libpcre2-8). Python 3 for tests. The default
 build uses a pinned otpz revision and content hash in `build.zig.zon`; use
 `zig build -Dotpz=../otpz` to build against a local sibling instead. Tested on macOS.
@@ -196,3 +198,20 @@ ExHub's `:canary` mode is limited to sampled model-list GETs; see its
 ## ExHub migration
 
 [ExHub migration qualification](migration/QUALIFICATION.md) and [rollback plan](migration/ROLLBACK.md). The generated candidate is for offline review, not deployment.
+
+## Optional WireGuard access (macOS)
+
+To add a private IPv4 /24 listener alongside loopback, set `server` as below.
+Replace the placeholder UUID with the WireGuard.app service from `scutil --nc list`
+and use the local tunnel address. Restart the standalone gateway after changes.
+
+```json
+{"http_port":9071,"wireguard":{"service_id":"00000000-0000-0000-0000-000000000000","address":"10.23.0.21"}}
+```
+
+A missing or mismatched tunnel leaves the local API available. The gateway
+retries automatically. Only hosts within the same /24 can use this listener.
+Verify peer routes through WireGuard before sending a gateway bearer token:
+HTTP itself is not TLS. Never distribute provider credentials. Administration
+and metrics stay on the private Unix socket. Remove `wireguard` and restart
+to disable tunnel access.

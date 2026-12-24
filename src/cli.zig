@@ -18,7 +18,7 @@ fn output(a: std.mem.Allocator, data: anytype) !void {
     try print("\n");
 }
 const help =
-    \\llmproxy 0.8.0
+    \\llmproxy 0.8.1
     \\  usage stats --config FILE
     \\  serve --config FILE
     \\  config validate|check|show --config FILE
@@ -38,7 +38,7 @@ pub fn run(init: std.process.Init) !Action {
         return .exit;
     }
     if (eq(args[0], "version") or eq(args[0], "--version")) {
-        try print("llmproxy 0.8.0\n");
+        try print("llmproxy 0.8.1\n");
         return .exit;
     }
     const serve = eq(args[0], "serve");

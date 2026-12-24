@@ -5,6 +5,8 @@ const transport = @import("transport.zig");
 extern fn usage_open(path: [*:0]const u8) bool;
 extern fn usage_close() void;
 extern fn start_listener(socket: ?[*:0]const u8, port: u16) c_int;
+extern fn wg_refresh(service: [*:0]const u8, address: u32, port: u16) void;
+extern fn wg_close() void;
 extern fn stopping() bool;
 extern fn request_stop() void;
 extern fn shutdown_listener() void;
@@ -53,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     defer usage_close();
     if (start_listener(socket, if (action == .serve) action.serve.port else 0) != 0) return error.CheckSocketAndOrigin;
     defer shutdown_listener();
+    defer wg_close();
     try admin.init();
     defer admin.deinit();
     defer @import("reasoning.zig").deinit();
@@ -74,9 +77,11 @@ pub fn main(init: std.process.Init) !void {
     var round: u8 = 0;
     while (!stopping()) {
         if (admin.tick(init.io)) break;
+        if (round == 0 and action == .serve and action.serve.wg_address != 0)
+            wg_refresh(action.serve.wg_service.ptr, action.serve.wg_address, action.serve.port);
         try std.Io.sleep(init.io, .fromMilliseconds(25), .awake);
-        round = (round + 1) % 10;
-        if (round != 0) continue;
+        round = (round + 1) % 80;
+        if (round % 10 != 0) continue;
         const infos = try otp.supervisor.whichChildren(top, init.gpa, 1000);
         defer init.gpa.free(infos);
         for (infos) |info| {

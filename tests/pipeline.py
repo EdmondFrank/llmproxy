@@ -158,6 +158,69 @@ class Pipeline(unittest.TestCase):
             invalid["server"]["http_port"] = port_value
             self.invalid(invalid)
 
+    def test_wireguard_validation(self):
+        uid = "00000000-0000-0000-0000-000000000000"
+        for addr in (
+            "0.0.0.0",
+            "::",
+            "127.0.0.1",
+            "8.8.8.8",
+            "172.32.0.1",
+            "10.23.0.0",
+            "10.23.0.255",
+            "10.23.0.01",
+            "10.23.0.1/24",
+            "10.23.0.1.2",
+        ):
+            doc = json.loads(file.read_text())
+            doc["server"]["wireguard"] = dict(service_id=uid, address=addr)
+            self.invalid(doc)
+        doc = json.loads(file.read_text())
+        doc["server"]["wireguard"] = dict(service_id="utun4", address="10.23.0.21")
+        self.invalid(doc)
+        doc["server"]["wireguard"]["service_id"] = uid
+        del doc["server"]["http_port"]
+        self.invalid(doc)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS WireGuard")
+    def test_missing_tunnel_keeps_loopback(self):
+        doc = json.loads(file.read_text())
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            local_port = sock.getsockname()[1]
+        doc["server"] = dict(
+            http_port=local_port,
+            wireguard=dict(
+                service_id="00000000-0000-0000-0000-000000000000", address="10.23.0.21"
+            ),
+        )
+        candidate = file.with_name("vpn.json")
+        candidate.write_text(json.dumps(doc))
+        child = subprocess.Popen(
+            [BIN, "serve", "--config", candidate], env=ENV, stderr=subprocess.PIPE
+        )
+        try:
+            self.assertIn(b"application llmproxy started", child.stderr.readline())
+            for auth in (False, True):
+                conn = http.client.HTTPConnection("127.0.0.1", local_port, timeout=3)
+                conn.request(
+                    "GET",
+                    "/v1/models",
+                    headers={"Authorization": "Bearer " + ENV["CLIENT"]}
+                    if auth
+                    else {},
+                )
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 200 if auth else 401)
+                    response.read()
+                conn.close()
+        finally:
+            if child.poll() is None:
+                child.terminate()
+            _, log = child.communicate(timeout=8)
+        self.assertNotIn(b"listener attached", log)
+        self.assertEqual(child.returncode, 0)
+
     def test_transforms(self):
         result = call(
             "deepseek-v3.2",
