@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "server": {"http_port": 9071},
+  "include": ["providers.json", "exhub-transforms.json"],
+  "gateway": {
+    "clients": [{"name":"editor", "secret":"env:LLM_CLIENT_TOKEN", "models":["qwen*", "local/*"]}],
+    "aliases": [{"name":"fast", "model":"qwen3.6-flash"}],
+    "routes": [
+      {"name":"local", "model":"local/*", "provider":"ollama", "priority":100},
+      {"name":"default", "model":"qwen*", "provider":"moark"}
+    ]
+  }
+}

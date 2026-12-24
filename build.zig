@@ -1,0 +1,41 @@
+const std = @import("std");
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const otpz = if (b.option([]const u8, "otpz", "Local otpz source override")) |src|
+        b.createModule(.{ .root_source_file = b.path(src).path(b, "src/root.zig"), .target = target, .optimize = optimize })
+    else
+        (b.lazyDependency("otpz", .{ .target = target, .optimize = optimize }) orelse return).module("otpz");
+    mod.addImport("otpz", otpz);
+    mod.addCSourceFile(.{ .file = b.path("src/io.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    mod.addCSourceFile(.{ .file = b.path("src/redact.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    mod.linkSystemLibrary("libpcre2-8", .{ .use_pkg_config = .force });
+    mod.addCSourceFile(.{ .file = b.path("src/usage.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    mod.addCSourceFile(.{ .file = b.path("src/admin.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    mod.linkSystemLibrary("sqlite3", .{});
+    mod.linkSystemLibrary("curl", .{});
+    const exe = b.addExecutable(.{ .name = "llmproxy", .root_module = mod });
+    b.installArtifact(exe);
+    const test_cmd = b.addSystemCommand(&.{"python3"});
+    test_cmd.addFileArg(b.path("test.py"));
+    test_cmd.addArtifactArg(exe);
+    const tests = b.step("test", "Local integration tests");
+    tests.dependOn(&test_cmd.step);
+    const gateway = b.addSystemCommand(&.{"python3"});
+    gateway.addFileArg(b.path("tests/gateway.py"));
+    gateway.addArtifactArg(exe);
+    tests.dependOn(&gateway.step);
+    const pipeline = b.addSystemCommand(&.{"python3"});
+    pipeline.addFileArg(b.path("tests/pipeline.py"));
+    pipeline.addArtifactArg(exe);
+    tests.dependOn(&pipeline.step);
+    const protocols = b.addSystemCommand(&.{"python3"});
+    protocols.addFileArg(b.path("tests/protocols.py"));
+    protocols.addArtifactArg(exe);
+    tests.dependOn(&protocols.step);
+    const control = b.addSystemCommand(&.{"python3"});
+    control.addFileArg(b.path("tests/control.py"));
+    control.addArtifactArg(exe);
+    tests.dependOn(&control.step);
+}

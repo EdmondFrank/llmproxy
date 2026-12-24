@@ -1,0 +1,576 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "llmproxy v1",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "unix_socket": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 103,
+          "pattern": "^/"
+        },
+        "http_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "unix_socket"
+          ]
+        },
+        {
+          "required": [
+            "http_port"
+          ]
+        }
+      ]
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(?!/)(?!.*\\.\\.).+\\.json$"
+      },
+      "minItems": 0,
+      "maxItems": 32
+    },
+    "gateway": {
+      "$ref": "#/$defs/sections"
+    },
+    "usage_db": {
+      "type": "string",
+      "pattern": "^/.+"
+    },
+    "admin_socket": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 103,
+      "minLength": 2
+    },
+    "drain_timeout_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 300000
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "server",
+    "gateway"
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._/:+-]{1,256}$"
+    },
+    "pattern": {
+      "type": "string",
+      "pattern": "^(?:\\*|[a-zA-Z0-9._/:+-]{1,256}\\*?)$"
+    },
+    "secret": {
+      "type": "string",
+      "pattern": "^env:[A-Z_][A-Z0-9_]{0,123}$"
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "base_url": {
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^(?:https://[a-zA-Z0-9.-]+(?::[0-9]+)?|http://127\\.0\\.0\\.1:[0-9]+)(?:/[a-zA-Z0-9._:+-]+)+$"
+        },
+        "protocol": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "responses",
+            "gemini"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pattern"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        },
+        "pool": {
+          "$ref": "#/$defs/name"
+        },
+        "transport": {
+          "$ref": "#/$defs/transport"
+        },
+        "redact": {
+          "type": "boolean"
+        },
+        "convert": {
+          "type": "boolean",
+          "default": false
+        },
+        "pricing": {
+          "type": "object",
+          "properties": {
+            "input_per_million": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000.0
+            },
+            "output_per_million": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000.0
+            }
+          },
+          "additionalProperties": false
+        },
+        "breaker": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "failures": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "cooldown_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "base_url",
+        "protocol",
+        "models"
+      ]
+    },
+    "client": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "secret": {
+          "$ref": "#/$defs/secret"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pattern"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        },
+        "limits": {
+          "$ref": "#/$defs/limits"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "secret",
+        "models"
+      ]
+    },
+    "credential": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "secret": {
+          "$ref": "#/$defs/secret"
+        },
+        "billing": {
+          "enum": [
+            "token",
+            "request"
+          ]
+        },
+        "weight": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000000000000000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "secret"
+      ]
+    },
+    "pool": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "strategy": {
+          "enum": [
+            "priority",
+            "round_robin",
+            "minimum_cost"
+          ]
+        },
+        "credentials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credential"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        },
+        "cooldown_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "credentials"
+      ]
+    },
+    "route": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "provider": {
+          "$ref": "#/$defs/name"
+        },
+        "client": {
+          "$ref": "#/$defs/name"
+        },
+        "endpoint": {
+          "enum": [
+            "chat",
+            "responses",
+            "messages",
+            "gemini"
+          ]
+        },
+        "model": {
+          "$ref": "#/$defs/pattern"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "min_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "strategy": {
+          "enum": [
+            "priority",
+            "weighted",
+            "latency"
+          ]
+        },
+        "weight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "requested_model": {
+          "$ref": "#/$defs/name"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ]
+    },
+    "alias": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "model": {
+          "$ref": "#/$defs/name"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "model"
+      ]
+    },
+    "sections": {
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/alias"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/client"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/route"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "credential_pools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pool"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "transforms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/transform"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": []
+    },
+    "transport": {
+      "type": "object",
+      "properties": {
+        "max_connections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 768
+        },
+        "connect_timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "request_timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "idle_timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000
+        },
+        "proxy": {
+          "type": "string",
+          "pattern": "^https?://[a-zA-Z0-9.-]+:[0-9]+$"
+        }
+      },
+      "additionalProperties": false,
+      "required": []
+    },
+    "role": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "enum": [
+            "developer",
+            "system",
+            "user",
+            "assistant"
+          ]
+        },
+        "to": {
+          "enum": [
+            "developer",
+            "system",
+            "user",
+            "assistant"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ]
+    },
+    "field": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "value": {
+          "type": [
+            "number",
+            "string",
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ]
+    },
+    "header": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "x-package-id",
+            "x-package",
+            "x-failover-enabled",
+            "openai-beta",
+            "anthropic-beta",
+            "x-client-request-id",
+            "openai-organization",
+            "openai-project"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[ -~]+$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ]
+    },
+    "transform": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "provider": {
+          "$ref": "#/$defs/name"
+        },
+        "endpoint": {
+          "enum": [
+            "chat",
+            "responses",
+            "messages",
+            "gemini"
+          ]
+        },
+        "model": {
+          "$ref": "#/$defs/pattern"
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "defaults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          }
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/header"
+          }
+        },
+        "map_roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/role"
+          }
+        },
+        "restore_reasoning": {
+          "type": "boolean"
+        },
+        "normalize_temperature": {
+          "type": "boolean"
+        },
+        "fill_tool_content": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests_per_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "requests_per_day": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "tokens_per_day": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "budget_usd_per_day": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

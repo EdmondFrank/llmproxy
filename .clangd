@@ -1,0 +1,4 @@
+If:
+  PathMatch: src/redact\.c
+CompileFlags:
+  Add: [-I/opt/homebrew/opt/pcre2/include, -I/usr/local/opt/pcre2/include]

@@ -1,0 +1,10 @@
+{
+  "providers": [
+    {"name":"moark", "protocol":"openai", "base_url":"https://api.moark.com/v1", "models":["qwen*"], "pool":"billing", "transport":{"max_connections":128,"connect_timeout_ms":8000,"idle_timeout_ms":120000,"request_timeout_ms":600000}},
+    {"name":"ollama", "protocol":"openai", "base_url":"http://127.0.0.1:11434/v1", "models":["local/*"]}
+  ],
+  "credential_pools": [{"name":"billing", "strategy":"minimum_cost", "credentials":[
+    {"name":"per-token", "secret":"env:GITEEAI_TOKEN_API_KEY", "billing":"token", "weight":1},
+    {"name":"per-call", "secret":"env:GITEEAI_REQUEST_API_KEY", "billing":"request", "weight":100000}
+  ]}]
+}

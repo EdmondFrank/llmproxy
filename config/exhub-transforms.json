@@ -1,0 +1,13 @@
+{
+  "transforms": [
+    {"name":"chat-defaults", "endpoint":"chat", "normalize_temperature":true, "fill_tool_content":true,
+     "map_roles":[{"from":"developer","to":"system"}]},
+    {"name":"deepseek-v3", "endpoint":"chat", "model":"deepseek-v3.2",
+     "set":[{"name":"think","value":false},{"name":"max_tokens","value":8192},{"name":"thinking_budget","value":4096}]},
+    {"name":"minimax-system", "endpoint":"chat", "model":"minimax-m2.1", "map_roles":[{"from":"system","to":"user"}]},
+    {"name":"kimi-25", "endpoint":"chat", "model":"kimi-k2.5", "restore_reasoning":true, "set":[{"name":"temperature","value":1}]},
+    {"name":"kimi-26", "endpoint":"chat", "model":"kimi-k2.6", "restore_reasoning":true, "set":[{"name":"temperature","value":1}]},
+    {"name":"mimo-25", "endpoint":"chat", "model":"mimo-v2.5", "restore_reasoning":true, "set":[{"name":"temperature","value":1}]},
+    {"name":"mimo-25-pro", "endpoint":"chat", "model":"mimo-v2.5-pro", "restore_reasoning":true, "set":[{"name":"temperature","value":1}]}
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "admin_socket": "/tmp/llmproxy-private/admin.sock",
+  "drain_timeout_ms": 15000,
+  "server": {
+    "http_port": 9071
+  },
+  "usage_db": "/tmp/llmproxy-private/usage.sqlite",
+  "gateway": {
+    "clients": [
+      {
+        "name": "editor",
+        "secret": "env:LLM_CLIENT_TOKEN",
+        "models": [
+          "qwen*"
+        ],
+        "limits": {
+          "requests_per_minute": 30,
+          "requests_per_day": 200,
+          "tokens_per_day": 1000000,
+          "budget_usd_per_day": 5
+        }
+      }
+    ],
+    "providers": [
+      {
+        "name": "local-a",
+        "models": [
+          "qwen*"
+        ],
+        "protocol": "openai",
+        "pool": "billing",
+        "base_url": "http://127.0.0.1:11001/v1",
+        "pricing": {
+          "input_per_million": 1,
+          "output_per_million": 2
+        },
+        "breaker": {
+          "failures": 3,
+          "cooldown_ms": 30000
+        }
+      },
+      {
+        "name": "local-b",
+        "models": [
+          "qwen*"
+        ],
+        "protocol": "openai",
+        "pool": "billing",
+        "base_url": "http://127.0.0.1:11002/v1",
+        "pricing": {
+          "input_per_million": 1,
+          "output_per_million": 2
+        },
+        "breaker": {
+          "failures": 3,
+          "cooldown_ms": 30000
+        }
+      }
+    ],
+    "routes": [
+      {
+        "name": "local-a",
+        "provider": "local-a",
+        "strategy": "weighted",
+        "weight": 3
+      },
+      {
+        "name": "local-b",
+        "provider": "local-b",
+        "strategy": "weighted",
+        "weight": 1
+      }
+    ],
+    "credential_pools": [
+      {
+        "name": "billing",
+        "strategy": "round_robin",
+        "cooldown_ms": 60000,
+        "credentials": [
+          {
+            "name": "first",
+            "secret": "env:LOCAL_TOKEN_A"
+          },
+          {
+            "name": "second",
+            "secret": "env:LOCAL_TOKEN_B"
+          }
+        ]
+      }
+    ]
+  }
+}
