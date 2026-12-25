@@ -63,7 +63,10 @@ The gateway also implements Anthropic Messages and Gemini formats. These require
 Use Zig 0.17, libc, pthreads, libcurl, SQLite 3 with JSON support, PCRE2 (`libpcre2-8`), libevent 2.1, and `pkg-config`. Python 3 is required for the local tests, and Node.js is optional for the dashboard UI and TypeScript adapter tests. On macOS, install Xcode Command Line Tools and `brew install pcre2 libevent sqlite curl pkg-config`. The first build may fetch the pinned otpz dependency. Run from the repository root:
 
 ```sh
-zig build -Doptimize=ReleaseSafe
+# macOS: select the Homebrew curl installed above for high concurrency.
+zig build -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"
+# Other platforms with poll-capable system libcurl:
+# zig build -Doptimize=ReleaseSafe
 bin=./zig-out/bin/llmproxy
 "$bin" --version
 "$bin" config validate --config config/example.json

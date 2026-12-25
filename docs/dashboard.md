@@ -35,6 +35,23 @@ Exports follow filters, not the selected table. JSON preserves original labels; 
 
 The **Logs** tab requires [opt-in access logging](logging.md) on 0.9.2 or newer. It includes failed and cancelled requests, unlike the Requests tab.
 
+## Dashboard memory and metrics
+
+The first authenticated log query lazily allocates one 1 MiB tail buffer and an in-memory SQLite parser on the dashboard event thread. The parser resets and clears bindings after each request, and the buffer is wiped over its used range. Every query reopens and validates the current log files, including rotated archives. HTTP analytics reuse one read-only, query-only SQLite connection on the dashboard thread. The reader uses a 1 MiB page-cache target, not a hard process memory limit. Each query prepares and finalizes its own statement and clears the progress handler before returning the reader to the cache. No read transaction is retained, so new commits are visible and idle readers do not pin WAL checkpoints. CLI exports and migrations keep independent connections.
+
+The reader checks the canonical path, device, inode, ownership, permissions and link count before reuse and after a successful query. A changed file invalidates the connection; unsafe paths fail closed. A failed query discards the reader rather than retrying it. If the SQLite VFS cannot check for moved files, the connection is not cached. Always stop writers and reconcile WAL files before replacing a ledger.
+
+The gateway's private admin `/metrics` endpoint reports:
+
+- `llmproxy_process_resident_bytes`: current process RSS on macOS and Linux when available, not peak or live heap bytes.
+- `llmproxy_usage_db_cache_bytes`: sampled SQLite writer cache bytes, updated as the queue drains or every 128 writes. This excludes reader caches.
+- `llmproxy_dashboard_reader_cache_bytes`: SQLite reader cache bytes sampled after successful HTTP analytics queries, zero when no reader is cached.
+- `llmproxy_dashboard_scratch_bytes`: retained log buffer capacity, excluding SQLite and HTTP overhead.
+- `llmproxy_dashboard_queries_total` and `llmproxy_dashboard_query_errors_total`: authenticated usage and migration queries reaching dispatch, and their 5xx responses. Client errors are not server errors.
+- `llmproxy_dashboard_query_duration_seconds_sum` and `_count`: cumulative processing time and query count, excluding network delivery.
+
+Dashboard counters are process-local. With a standalone dashboard, the gateway cannot report that other process's memory or query activity. No query parameters or credentials are included.
+
 ## Qualification
 
 `zig build test` includes isolated migration and HTTP tests. For a browser smoke test, install Playwright (or point `LLMPROXY_PLAYWRIGHT_REQUIRE` at any `package.json` whose `node_modules` provides `playwright`) and run Chrome:

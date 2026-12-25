@@ -1,6 +1,7 @@
 // A single bounded writer queue keeps SQLite and fsync off network threads.
 #include <sqlite3.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <stdbool.h>
@@ -28,8 +29,14 @@ static pthread_t writer;
 static sqlite3 *db;
 static sqlite3_stmt *insert;
 
+// Only the writer touches its SQLite connection. Publish a sampled gauge so
+// scraping metrics never waits on a database mutex.
+static atomic_uint cache_bytes;
+unsigned usage_cache_bytes(void) { return atomic_load(&cache_bytes); }
+
 static void *run_writer(void *unused) {
     (void)unused;
+    unsigned writes=0;
     for (;;) {
         pthread_mutex_lock(&lock);
         while (!count && !stopping) pthread_cond_wait(&changed,&lock);
@@ -37,6 +44,7 @@ static void *run_writer(void *unused) {
         struct row r = rows[head];
         head = (head+1)%CAP;
         count--;
+        bool drained=count==0;
         pthread_mutex_unlock(&lock);
         sqlite3_reset(insert);
         sqlite3_clear_bindings(insert);
@@ -48,6 +56,12 @@ static void *run_writer(void *unused) {
             sqlite3_bind_int(insert,7,r.estimated) ||
             (r.cost >= 0 ? sqlite3_bind_double(insert,8,r.cost) : sqlite3_bind_null(insert,8)) ||
             sqlite3_step(insert)!=SQLITE_DONE) fputs("llmproxy: usage write failed\n",stderr);
+        if (++writes>=128 || drained) {
+            int used,high;
+            if (sqlite3_db_status(db,SQLITE_DBSTATUS_CACHE_USED,&used,&high,0)==SQLITE_OK)
+                atomic_store(&cache_bytes,(unsigned)used);
+            writes=0;
+        }
     }
     return NULL;
 }

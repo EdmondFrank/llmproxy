@@ -3,6 +3,7 @@
 #include <event2/http.h>
 #include <event2/keyvalq_struct.h>
 #include <errno.h>
+#include <stdatomic.h>
 
 #define FILTER " FROM usage_daily WHERE day BETWEEN ?1 AND ?2 AND (?3='' OR source=?3) AND (?4='' OR model=?4) AND (?5='' OR provider=?5) AND (?6='' OR client=?6)"
 #define STATS "'requests',sum(requests),'input',sum(input),'output',sum(output),'tokens',sum(input)+sum(output),'cost',sum(cost),'priced',sum(CASE WHEN cost IS NOT NULL THEN requests ELSE 0 END),'estimated',sum(estimated),'legacy',sum(CASE WHEN source='exhub' THEN requests ELSE 0 END),'models',count(DISTINCT model),'clients',count(DISTINCT CASE WHEN source='native' THEN client END)"
@@ -28,6 +29,64 @@ static bool csv_row(struct evbuffer *b,sqlite3_stmt *s) {
     return !evbuffer_add(b,"\r\n",2);
 }
 // Only hard-coded SQL fragments enter the statement; all filter values are bound.
+// HTTP analytics runs serially on the dashboard event thread. Only the
+// sampled cache size crosses threads. CLI exports own a separate connection.
+static sqlite3 *reader;
+static struct stat identity;
+static atomic_uint reader_cache;
+
+unsigned dashboard_reader_cache_bytes(void) { return atomic_load(&reader_cache); }
+
+void dashboard_reader_close(void) {
+    if (reader) sqlite3_close(reader);
+    reader=NULL;
+    atomic_store(&reader_cache,0);
+}
+
+static bool ledger_identity(const char *path,struct stat *st) {
+    return private_path(path) && !lstat(path,st) && S_ISREG(st->st_mode) &&
+        st->st_uid==geteuid() && !(st->st_mode&077) && st->st_nlink==1;
+}
+
+static bool same_ledger(const char *path) {
+    struct stat st;
+    const char *file=sqlite3_db_filename(reader,"main");
+    char resolved[PATH_MAX];
+    return file && ledger_identity(path,&st) && st.st_dev==identity.st_dev &&
+        st.st_ino==identity.st_ino && canonical_path(path,resolved) && !strcmp(file,resolved);
+}
+
+static sqlite3 *acquire_reader(const char *path) {
+    if (reader && !same_ledger(path)) dashboard_reader_close();
+    if (reader) return reader;
+    if (!ledger_identity(path,&identity) || !ledger_open(path,false,&reader) ||
+        sqlite3_db_readonly(reader,"main")!=1 || !same_ledger(path) ||
+        sqlite3_exec(reader,"PRAGMA query_only=ON; PRAGMA cache_size=-1024",NULL,NULL,NULL)!=SQLITE_OK) {
+        dashboard_reader_close();
+        return NULL;
+    }
+    return reader;
+}
+
+static bool release_reader(const char *path,bool success) {
+    // Never retain the callback's stack budget, statement, or WAL snapshot.
+    sqlite3_progress_handler(reader,0,NULL,NULL);
+    int moved=0;
+    int rc=sqlite3_file_control(reader,"main",SQLITE_FCNTL_HAS_MOVED,&moved);
+    bool valid=success && !moved && (rc==SQLITE_OK || rc==SQLITE_NOTFOUND) &&
+        same_ledger(path) && sqlite3_get_autocommit(reader) &&
+        sqlite3_txn_state(reader,"main")==SQLITE_TXN_NONE;
+    if (!valid || rc==SQLITE_NOTFOUND) {
+        // A VFS without a move check can serve this request, but cannot cache.
+        dashboard_reader_close();
+    } else {
+        int used,high;
+        if (sqlite3_db_status(reader,SQLITE_DBSTATUS_CACHE_USED,&used,&high,0)==SQLITE_OK)
+            atomic_store(&reader_cache,(unsigned)used);
+    }
+    return valid;
+}
+
 int analytics(const char *dbpath,const char *route,struct evkeyvalq *params,struct evbuffer *b,bool cli) {
     const char *fields[]={"start","end","source","model","provider","client"};
     const char *values[6];
@@ -71,7 +130,12 @@ int analytics(const char *dbpath,const char *route,struct evkeyvalq *params,stru
     }else return 404;
     if(group)snprintf(query,sizeof query,"SELECT json_object('label',%s," STATS ")" FILTER " GROUP BY %s%s LIMIT 4001",group,group,order);
     sqlite3 *db=NULL; sqlite3_stmt *s=NULL; int status=503;
-    if(!ledger_open(dbpath,false,&db))goto done;
+    if(cli) {
+        if(!ledger_open(dbpath,false,&db))goto done;
+    } else {
+        db=acquire_reader(dbpath);
+        if(!db)goto done;
+    }
     int budget=cli?1000000:12000;
     sqlite3_progress_handler(db,1000,progress,&budget);
     if(sqlite3_prepare_v2(db,query,-1,&s,NULL))goto done;
@@ -94,7 +158,11 @@ int analytics(const char *dbpath,const char *route,struct evkeyvalq *params,stru
     if(!csv)evbuffer_add(b,"]\n",2);
     status=200;
 done:
-    sqlite3_finalize(s);if(db)sqlite3_close(db);
+    if(sqlite3_finalize(s)!=SQLITE_OK && status==200)status=503;
+    if(db) {
+        if(cli)sqlite3_close(db);
+        else if(!release_reader(dbpath,status==200) && status==200)status=503;
+    }
     if(status!=200)evbuffer_drain(b,evbuffer_get_length(b));
     return status;
 }

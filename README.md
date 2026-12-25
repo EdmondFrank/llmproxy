@@ -48,10 +48,15 @@ brew install pcre2 libevent sqlite curl pkg-config
 From the repository root:
 
 ```sh
-zig build -Doptimize=ReleaseSafe
+# macOS: select the Homebrew curl installed above for high concurrency.
+zig build -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"
+# Other platforms with poll-capable system libcurl:
+# zig build -Doptimize=ReleaseSafe
 zig build test
-zig build test -Doptimize=ReleaseSafe
+zig build test -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"
 ```
+
+`-Dcurl-prefix` selects an installed libcurl and its headers. On non-Homebrew systems omit it or use the appropriate prefix. Keep that library installed while running the binary. Check `llmproxy_curl_fd_limited` on the private `/metrics` endpoint: `1` means high descriptors were unavailable or unsupported, even if the shell's file limit is high. See [load qualification](migration/QUALIFICATION.md) before handling hundreds of streams.
 
 The binary is written to `zig-out/bin/llmproxy`. `zig build test` runs the local integration suites against temporary loopback mocks and synthetic credentials; it does not make external network requests.
 

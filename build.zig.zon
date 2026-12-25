@@ -1,9 +1,9 @@
 .{
     .name = .llmproxy,
-    .version = "0.9.3",
+    .version = "0.9.4",
     .fingerprint = 0xaf4a6e2bafe32f0a,
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{ .otpz = .{ .url = "git+https://github.com/EdmondFrank/otpz.git#47427819f3b973820989f434cd6d04c0d65ddd4e", .hash = "otpz-0.1.0-q4RZJBtuDwARrWXGsRhHgHXrDcAtQu87yIGwvHuTqWJI", .lazy = true } },
+    .dependencies = .{ .otpz = .{ .url = "git+https://github.com/EdmondFrank/otpz.git#f2e8952c3c535ade27cb776084862e2ba68147cd", .hash = "otpz-0.1.0-q4RZJH7eDgD_H91G8z8RyZIZeicW1UtiRCI-R6DiBLnp", .lazy = true } },
     .paths = .{
         "src",
         "config",

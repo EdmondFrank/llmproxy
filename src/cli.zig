@@ -18,7 +18,7 @@ fn output(a: std.mem.Allocator, data: anytype) !void {
     try print("\n");
 }
 const help =
-    \\llmproxy 0.9.3
+    \\llmproxy 0.9.4
     \\  usage stats --config FILE
     \\  dashboard --config FILE [--port 9072] [--wireguard]
     \\  usage import-exhub|verify --config FILE --source FILE [--dry-run]
@@ -42,7 +42,7 @@ pub fn run(init: std.process.Init) !Action {
         return .exit;
     }
     if (eq(args[0], "version") or eq(args[0], "--version")) {
-        try print("llmproxy 0.9.3\n");
+        try print("llmproxy 0.9.4\n");
         return .exit;
     }
     if (eq(args[0], "dashboard") or (eq(args[0], "usage") and args.len > 1 and !eq(args[1], "stats"))) {

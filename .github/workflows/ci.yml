@@ -56,7 +56,7 @@ jobs:
 
       - name: Offline config CLI checks
         run: |
-          zig build -Doptimize=ReleaseSafe
+          zig build -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"
           zig-out/bin/llmproxy config validate --config config/example.json
           zig-out/bin/llmproxy config validate --config config/operations.json
           LLM_CLIENT_TOKEN="synthetic-client-$(date +%s%N)-0123456789abcdef" \
@@ -68,4 +68,4 @@ jobs:
         run: zig build test
 
       - name: ReleaseSafe tests
-        run: zig build test -Doptimize=ReleaseSafe
+        run: zig build test -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"

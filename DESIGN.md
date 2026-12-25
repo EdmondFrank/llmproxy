@@ -273,3 +273,15 @@ connection reset on exit. Drain does not migrate active requests to another host
 ## ExHub migration compatibility
 
 `requested_model` matches the original ID after recognized variant removal, before alias normalization. `model` matches the resolved ID. Keep distinct requested IDs in separate balancing groups even when they share a target. See [qualification limits](migration/QUALIFICATION.md).
+
+## Response decoding memory
+
+Each I/O worker reuses one lazy Zig arena for exchange and reasoning JSON decoding. Reset after each synchronous decode, including errors, targets at most 256 KiB retained per worker (1 MiB over four workers). This is not a limit on event size or peak working memory. Nested decodes use a separate temporary arena. Exchange and reasoning state, buffered output and libcurl replay data must never borrow the arena across a callback. Worker teardown releases it after stream and curl cleanup.
+
+The private admin `/metrics` endpoint reports `llmproxy_event_scratch_peak_bytes` (largest single reusable arena capacity sampled before reset, not RSS), `llmproxy_event_scratch_oversized_total` (samples above the retention target), `llmproxy_event_scratch_nested_total` (fallback scopes) and `llmproxy_event_scratch_reset_failures_total` (capacity could not be retained). No payload data is exported.
+
+## Transport descriptor limits
+
+At startup the gateway probes the linked libcurl with a readable pipe duplicated at or above `FD_SETSIZE`. Some macOS builds implement `curl_multi_poll` with `select`: even one high-numbered socket can invalidate an entire worker's poll. If the probe fails, reject unsupported listener descriptors, close new out-of-range clients before reading them, and refuse high upstream sockets before connecting. A tunnel duplicate that cannot be polled is closed and retried without broadening its binding. This guard protects existing streams but does not increase capacity. Use a poll-capable libcurl for high concurrency. No dispatched generation is replayed.
+
+The private `/metrics` endpoint reports `llmproxy_curl_fd_limited`, cumulative `llmproxy_curl_fd_rejections_total`, multi poll/perform error counters and worker starts, exits, unexpected exits, connections discarded at unexpected exit, and active connections per worker sampled at poll time. Unexpected exits log only worker index, stage, curl multi result and connection count. Four starts are expected at boot; additional starts indicate replacements.

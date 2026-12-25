@@ -13,18 +13,18 @@ extern fn stopping() bool;
 extern fn workers_pending() bool;
 extern fn request_stop() void;
 extern fn shutdown_listener() void;
-extern fn launch() ?*anyopaque;
+extern fn launch(index: c_uint) ?*anyopaque;
 extern fn finished(handle: *anyopaque) bool;
 extern fn release(handle: *anyopaque) void;
 
 // Only worker lifecycle crosses the scheduler boundary. No request bytes in EDF.
 const Worker = struct {
     pub const State = struct { handle: *anyopaque };
-    pub const Args = struct {};
+    pub const Args = struct { index: c_uint };
     pub const Request = enum { check };
     pub const Reply = bool;
-    pub fn init(_: std.mem.Allocator, _: Args) !State {
-        return .{ .handle = launch() orelse return error.ThreadStart };
+    pub fn init(_: std.mem.Allocator, args: Args) !State {
+        return .{ .handle = launch(args.index) orelse return error.ThreadStart };
     }
     pub fn handle_call(state: *State, _: *otp.gen_server.Context, _: otp.Pid, _: otp.Ref, _: Request) !otp.gen_server.CallAction(Reply) {
         if (finished(state.handle)) return error.WorkerExited;
@@ -71,11 +71,12 @@ pub fn main(init: std.process.Init) !void {
     const node = try otp.Node.init(init.gpa, init.io, "llmproxy@127.0.0.1:0", .{});
     defer node.deinit();
     defer request_stop();
-    const args = Worker.Args{};
     const ids = [_][]const u8{ "io0", "io1", "io2", "io3" };
+    var args: [ids.len]Worker.Args = undefined;
     var children: [ids.len]otp.supervisor.ChildSpec = undefined;
-    for (&children, ids) |*child, id| {
-        child.* = otp.supervisor.ChildSpec.worker(Worker, &args);
+    for (&children, ids, 0..) |*child, id, i| {
+        args[i] = .{ .index = @intCast(i) };
+        child.* = otp.supervisor.ChildSpec.worker(Worker, &args[i]);
         child.id = id;
     }
     const app = otp.application.App{ .name = "llmproxy", .description = "Local LLM transport", .version = "0.1.0", .start_type = .temporary, .spec = .{ .strategy = .one_for_one, .max_restarts = 5, .max_seconds = 5, .children = &children } };

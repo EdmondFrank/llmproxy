@@ -102,8 +102,8 @@ const Watch = struct {
             self.done = true;
             return;
         }
-        var arena = std.heap.ArenaAllocator.init(heap);
-        defer arena.deinit();
+        var arena = @import("event_scratch.zig").Scope.begin();
+        defer arena.end();
         const body = try std.json.parseFromSliceLeaky(Value, arena.allocator(), raw, .{});
         if (body != .object or (body.object.get("error") orelse .null) != .null) return error.InvalidEvent;
         const choices = body.object.get("choices") orelse return;

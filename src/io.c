@@ -1,6 +1,8 @@
 #include "access.h"
 #include <curl/curl.h>
 #include <pthread.h>
+#include <stdio.h>
+#include <sys/select.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -42,6 +44,48 @@ static atomic_bool stop;
 static void interrupt(int sig) { (void)sig; if (drain_signal) stop=1; else drain_signal=1; }
 bool stopping(void) { return atomic_load(&stop); }
 
+// Some libcurl builds use select even for curl_multi_poll. Test the linked
+// library, not its headers: a high fd can otherwise abort an entire multi loop.
+static bool fd_limited;
+static atomic_uint_fast64_t fd_rejections;
+static bool supports_high_fds(void) {
+    int pipefd[2];
+    if (pipe(pipefd)) return false;
+    int high = fcntl(pipefd[0], F_DUPFD, FD_SETSIZE);
+    bool ok = false;
+    if (high >= 0) {
+        CURLM *multi = curl_multi_init();
+        if (multi) {
+            struct curl_waitfd probe = {.fd = high, .events = CURL_WAIT_POLLIN};
+            int ready = 0;
+            char byte = 0;
+            ok = write(pipefd[1], &byte, 1) == 1 &&
+                curl_multi_poll(multi, &probe, 1, 1, &ready) == CURLM_OK &&
+                (probe.revents & CURL_WAIT_POLLIN);
+            curl_multi_cleanup(multi);
+        }
+        close(high);
+    }
+    close(pipefd[0]);
+    close(pipefd[1]);
+    return ok;
+}
+
+static bool keep_fd(int fd) {
+    if (!fd_limited || fd < FD_SETSIZE) return true;
+    if (atomic_fetch_add(&fd_rejections, 1) == 0)
+        fprintf(stderr, "llmproxy: rejecting fd >= %d; use a poll-capable libcurl for high concurrency\n", FD_SETSIZE);
+    close(fd);
+    return false;
+}
+
+static curl_socket_t open_upstream(void *ctx, curlsocktype purpose, struct curl_sockaddr *addr) {
+    (void)ctx;
+    (void)purpose;
+    int fd = socket(addr->family, addr->socktype, addr->protocol);
+    return fd >= 0 && keep_fd(fd) ? fd : CURL_SOCKET_BAD;
+}
+
 int start_listener(const char *configured, uint16_t port) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     path = configured ? configured : getenv("LLM_SOCKET");
@@ -69,6 +113,7 @@ int start_listener(const char *configured, uint16_t port) {
     signal(SIGTERM, interrupt);
     umask(0077);
     if (curl_global_init(CURL_GLOBAL_DEFAULT)) return -1;
+    fd_limited = !supports_high_fds();
     if (port) {
         struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(port),
                                     .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -78,9 +123,10 @@ int start_listener(const char *configured, uint16_t port) {
             bind(tcp_listener, (struct sockaddr *)&local, sizeof local) ||
             fcntl(tcp_listener, F_SETFL, O_NONBLOCK) || listen(tcp_listener, 1024)) goto fail;
     }
+    if (fd_limited && tcp_listener >= FD_SETSIZE) goto fail;
     if (*path) {
         listener = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (listener < 0 || bind(listener, (struct sockaddr *)&addr, sizeof addr)) goto fail;
+        if (listener < 0 || (fd_limited && listener >= FD_SETSIZE) || bind(listener, (struct sockaddr *)&addr, sizeof addr)) goto fail;
         if (fcntl(listener,F_SETFL,O_NONBLOCK) || listen(listener, 1024)) { unlink(path); goto fail; }
     }
     return 0;
@@ -99,11 +145,31 @@ void shutdown_listener(void) {
 // Keep the signal pending until the supervisor has reaped every exited thread.
 static atomic_uint exited_workers;
 bool workers_pending(void) { return atomic_load(&exited_workers) != 0; }
-struct worker { pthread_t thread; atomic_bool done; };
+#define WORKERS 4
+struct worker { pthread_t thread; atomic_bool done; unsigned index; };
+static atomic_uint worker_active[WORKERS];
+static atomic_uint_fast64_t starts, exits, unexpected, discarded, perform_errors, poll_errors;
+struct worker_stats {
+    uint64_t starts, exits, unexpected, discarded, perform_errors, poll_errors, fd_rejections;
+    unsigned active[WORKERS];
+    bool fd_limited;
+};
+void worker_snapshot(struct worker_stats *out) {
+    *out = (struct worker_stats){
+        .starts = atomic_load(&starts), .exits = atomic_load(&exits),
+        .unexpected = atomic_load(&unexpected), .discarded = atomic_load(&discarded),
+        .perform_errors = atomic_load(&perform_errors), .poll_errors = atomic_load(&poll_errors),
+        .fd_rejections = atomic_load(&fd_rejections), .fd_limited = fd_limited,
+    };
+    for (unsigned i = 0; i < WORKERS; i++) out->active[i] = atomic_load(&worker_active[i]);
+}
+extern void event_scratch_deinit(void);
 static void *run(void *arg);
-void *launch(void) {
+void *launch(unsigned index) {
+    if (index >= WORKERS) return NULL;
     struct worker *w=calloc(1,sizeof *w);
     if (!w) return NULL;
+    w->index = index;
     atomic_init(&w->done,false);
     if (pthread_create(&w->thread,NULL,run,w)) { free(w); return NULL; }
     return w;
@@ -398,6 +464,7 @@ bool transfer(struct stream *s, const char *url, const char **headers, size_t co
     s->response.ctx = s;
 #define SET(k,v) if (curl_easy_setopt(easy, CURLOPT_##k, v)) return false
     SET(PRIVATE, s);
+    if (fd_limited) SET(OPENSOCKETFUNCTION, open_upstream);
     SET(URL, url);
     SET(PROXY, s->proxy ? s->proxy : "");
     if (s->proxy) {
@@ -547,10 +614,12 @@ extern int wg_snapshot(unsigned *generation, unsigned *index, uint32_t *address)
 extern bool wg_peer(int fd, unsigned index, uint32_t address);
 
 static void admit(struct loop *loop, int source, unsigned index, uint32_t address) {
-    // Small batches keep established transfers moving during an accept storm.
-    for (int i = 0; i < 8 && loop->count < SLOTS && !atomic_load(&draining); i++) {
+    // Four workers can drain a 128-entry accept backlog in one round while
+    // bounding the work before established transfers get another turn.
+    for (int i = 0; i < 32 && loop->count < SLOTS && !atomic_load(&draining); i++) {
         int fd = accept(source, NULL, NULL);
         if (fd < 0) break;
+        if (!keep_fd(fd)) continue;
         if (index && !wg_peer(fd, index, address)) { close(fd); continue; }
         // Return the 80 KiB header/output region to the OS on disconnect.
         // Anonymous pages are zero-filled lazily; most SSE frames touch only one.
@@ -575,9 +644,12 @@ static void admit(struct loop *loop, int source, unsigned index, uint32_t addres
 
 static void *run(void *arg) {
     struct worker *worker = arg;
+    atomic_fetch_add(&starts, 1);
+    const char *stage = "init";
+    CURLMcode rc = CURLM_OK;
     struct loop loop = {.multi = curl_multi_init()};
     // Bound idle connection state independently of the active transfer limit.
-    if (loop.multi && curl_multi_setopt(loop.multi, CURLMOPT_MAXCONNECTS, 16L) != CURLM_OK) {
+    if (loop.multi && (rc = curl_multi_setopt(loop.multi, CURLMOPT_MAXCONNECTS, 16L)) != CURLM_OK) {
         curl_multi_cleanup(loop.multi);
         loop.multi = NULL;
     }
@@ -587,7 +659,12 @@ static void *run(void *arg) {
     uint32_t address = 0;
     while (loop.multi && !stop) {
         int running;
-        if (curl_multi_perform(loop.multi, &running) != CURLM_OK) break;
+        rc = curl_multi_perform(loop.multi, &running);
+        if (rc != CURLM_OK) {
+            stage = "perform";
+            atomic_fetch_add(&perform_errors, 1);
+            break;
+        }
         completions(&loop);
         uint64_t now = now_ms();
         for (unsigned i = loop.count; i-- > 0;) {
@@ -607,6 +684,10 @@ static void *run(void *arg) {
         if (generation != wg_generation()) {
             if (tunnel >= 0) close(tunnel);
             tunnel = wg_snapshot(&generation, &index, &address);
+            if (tunnel >= 0 && !keep_fd(tunnel)) {
+                tunnel = -1;
+                generation--;
+            }
         }
         unsigned count = loop.count;
         for (unsigned i = 0; i < count; i++) {
@@ -621,7 +702,13 @@ static void *run(void *arg) {
             if (tcp_listener >= 0) fds[count++] = (struct curl_waitfd){.fd = tcp_listener, .events = CURL_WAIT_POLLIN};
         }
         int ready;
-        if (curl_multi_poll(loop.multi, fds, count, 50, &ready) != CURLM_OK) break;
+        atomic_store_explicit(&worker_active[worker->index], clients, memory_order_relaxed);
+        rc = curl_multi_poll(loop.multi, fds, count, 50, &ready);
+        if (rc != CURLM_OK) {
+            stage = "poll";
+            atomic_fetch_add(&poll_errors, 1);
+            break;
+        }
         for (unsigned i = loop.count; i-- > 0;) {
             if (!(fds[i].revents & CURL_WAIT_POLLIN)) continue;
             struct stream *s = loop.slots[i];
@@ -634,9 +721,22 @@ static void *run(void *arg) {
             else if (generation == wg_generation()) admit(&loop, tunnel, index, address);
         }
     }
+    if (!atomic_load(&stop)) {
+        atomic_fetch_add(&unexpected, 1);
+        atomic_fetch_add(&discarded, loop.count);
+        fprintf(stderr, "[worker %u] unexpected exit stage=%s curlm=%d connections=%u\n",
+                worker->index, stage, (int)rc, loop.count);
+    }
+    atomic_store(&worker_active[worker->index], 0);
     if (tunnel >= 0) close(tunnel);
-    while (loop.count) discard(&loop, loop.count - 1);
+    while (loop.count) {
+        struct stream *s = loop.slots[loop.count - 1];
+        if (rc != CURLM_OK && !s->log.outcome) s->log.outcome = "transport_error";
+        discard(&loop, loop.count - 1);
+    }
     if (loop.multi) curl_multi_cleanup(loop.multi);
+    event_scratch_deinit();
+    atomic_fetch_add(&exits, 1);
     atomic_store(&worker->done, true);
     atomic_fetch_add(&exited_workers, 1);
     return NULL;

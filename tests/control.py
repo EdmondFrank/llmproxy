@@ -4,6 +4,8 @@ import concurrent.futures
 import http.client
 import http.server
 import json
+import os
+import resource
 from pathlib import Path
 import secrets
 import signal
@@ -69,7 +71,7 @@ class Local(http.client.HTTPConnection):
         self.sock.connect(self.host)
 
 
-class Control(unittest.TestCase):
+class ControlFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
@@ -119,9 +121,24 @@ class Control(unittest.TestCase):
             ),
         )
         self.save()
+        reserved = []
+        try:
+            if getattr(self, "high_descriptors", False):
+                soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+                if soft != resource.RLIM_INFINITY and soft < 1280:
+                    self.skipTest("needs at least 1280 file descriptors")
+                while not reserved or reserved[-1] < 960:
+                    reserved.append(os.open(os.devnull, os.O_RDONLY))
+            self.start_proxy(reserved)
+        finally:
+            for fd in reserved:
+                os.close(fd)
+
+    def start_proxy(self, pass_fds):
         self.proc = subprocess.Popen(
             [BIN, "serve", "--config", self.file],
             env=ENV,
+            pass_fds=pass_fds,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
@@ -177,6 +194,60 @@ class Control(unittest.TestCase):
             raw = r.read()
             return raw if kwargs.get("stream") else json.loads(raw) if raw else None
 
+
+class HighDescriptors(ControlFixture):
+    high_descriptors = True
+
+    def test_high_descriptors(self):
+        # Leave the listeners below FD_SETSIZE, but force some accepted and
+        # upstream sockets above it. Keep a live stream across the burst.
+        clients = []
+        with concurrent.futures.ThreadPoolExecutor(1) as ex:
+            pending = ex.submit(self.call, stream=True)
+            try:
+                self.assertTrue(self.server.started.wait(2))
+                for _ in range(96):
+                    client = socket.socket(socket.AF_UNIX)
+                    clients.append(client)
+                    client.settimeout(2)
+                    client.connect(self.sock)
+                for _ in range(20):
+                    metrics = self.manage("/metrics")
+                    active = sum(
+                        int(line.split()[-1])
+                        for line in metrics.splitlines()
+                        if line.startswith("llmproxy_worker_active_connections{")
+                    )
+                    if (
+                        active == 97
+                        or "llmproxy_curl_fd_rejections_total 0\n" not in metrics
+                    ):
+                        break
+                if "llmproxy_curl_fd_limited 1" in metrics:
+                    self.assertRegex(
+                        metrics, r"llmproxy_curl_fd_rejections_total [1-9]"
+                    )
+                else:
+                    self.assertEqual(active, 97)
+                    self.call()
+            finally:
+                for client in clients:
+                    client.close()
+                self.server.resume.set()
+            self.assertIn(b"[DONE]", pending.result())
+        self.call()
+        metrics = self.manage("/metrics")
+        self.assertIn("llmproxy_worker_starts_total 4\n", metrics)
+        for name in (
+            "worker_unexpected_exits",
+            "worker_discarded_connections",
+            "curl_multi_poll_errors",
+            "curl_multi_perform_errors",
+        ):
+            self.assertIn(f"llmproxy_{name}_total 0\n", metrics)
+
+
+class Control(ControlFixture):
     def test_isolation(self):
         self.assertEqual(Path(self.admin).stat().st_mode & 0o077, 0)
         self.manage("/health")
@@ -282,6 +353,9 @@ class Control(unittest.TestCase):
             finally:
                 self.server.resume.set()
             self.assertIn(b"[DONE]", stream.result())
+        metrics = self.manage("/metrics")
+        self.assertRegex(metrics, r"llmproxy_event_scratch_peak_bytes [1-9]\d*")
+        self.assertIn("llmproxy_event_scratch_reset_failures_total 0", metrics)
 
     def test_unpriced_and_ambiguous_limits(self):
         self.client["limits"] = {"budget_usd_per_day": 1}

@@ -238,6 +238,48 @@ class Dashboard(unittest.TestCase):
                 }
                 self.request("/api/usage/summary")
                 self.request("/api/system/status")
+
+                def metrics():
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.settimeout(3)
+                        sock.connect(cfg["admin_socket"])
+                        sock.sendall(
+                            b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                        )
+                        with sock.makefile("rb") as response:
+                            raw = response.read().split(b"\r\n\r\n", 1)[1]
+                    return dict(
+                        line.split()
+                        for line in raw.decode().splitlines()
+                        if line.startswith("llmproxy_dashboard_")
+                    )
+
+                self.assertGreater(
+                    int(metrics()["llmproxy_dashboard_reader_cache_bytes"]), 0
+                )
+                self.assertEqual(metrics()["llmproxy_dashboard_scratch_bytes"], "0")
+                self.request("/api/usage/logs")
+                self.request("/api/usage/logs?client=" + "a" * 257, 400)
+                self.request("/api/usage/logs")
+                stats = metrics()
+                self.assertEqual(
+                    int(stats["llmproxy_dashboard_scratch_bytes"]), 1 << 20
+                )
+                self.assertEqual(stats["llmproxy_dashboard_queries_total"], "4")
+                self.assertEqual(stats["llmproxy_dashboard_query_errors_total"], "0")
+                self.assertEqual(
+                    stats["llmproxy_dashboard_query_duration_seconds_count"], "4"
+                )
+                self.assertGreater(
+                    float(stats["llmproxy_dashboard_query_duration_seconds_sum"]), 0
+                )
+                self.logs.chmod(0o644)
+                self.request("/api/usage/logs", 503)
+                self.assertEqual(
+                    metrics()["llmproxy_dashboard_query_errors_total"], "1"
+                )
+                self.logs.chmod(0o600)
+                self.request("/api/usage/logs")
                 self.assertTrue(Path(cfg["server"]["unix_socket"]).is_socket())
             finally:
                 process.terminate()
@@ -246,6 +288,77 @@ class Dashboard(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     raise
+
+    def test_reader_lifecycle(self):
+        self.start()
+        self.headers = {"Origin": self.origin, "X-LLM-Dashboard": "login"}
+        r, data = self.request("/api/login", body=self.token)
+        self.headers = {
+            "Cookie": r.getheader("Set-Cookie").split(";")[0],
+            "X-LLM-Dashboard": json.loads(data)["session"],
+        }
+        path = "/api/usage/summary"
+        ledger = self.conf.parent / "ledger"
+
+        def count():
+            return json.loads(self.request(path)[1])[0]["requests"]
+
+        before = count()
+        self.db.execute("INSERT INTO usage SELECT * FROM usage LIMIT 1")
+        self.assertEqual(count(), before)
+        self.db.commit()
+        self.assertEqual(count(), before + 1)
+        self.assertEqual(
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone(), (0, 0, 0)
+        )
+        view = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE name='usage_daily'"
+        ).fetchone()[0]
+        self.db.execute("DROP VIEW usage_daily")
+        self.db.commit()
+        self.request(path, 503)
+        self.db.execute(view)
+        self.db.commit()
+        self.assertEqual(count(), before + 1)
+
+        ledger.chmod(0o644)
+        self.request(path, 503)
+        ledger.chmod(0o600)
+        self.assertEqual(count(), before + 1)
+        alias = ledger.with_suffix(".alias")
+        alias.hardlink_to(ledger)
+        self.request(path, 503)
+        alias.unlink()
+        self.assertEqual(count(), before + 1)
+        saved = ledger.with_suffix(".saved")
+        ledger.rename(saved)
+        ledger.symlink_to(saved)
+        self.request(path, 503)
+        ledger.unlink()
+        self.request(path, 503)
+        saved.rename(ledger)
+        self.assertEqual(count(), before + 1)
+
+        # Use rollback journals for replacement: never orphan live WAL sidecars.
+        ledger.chmod(0o644)
+        self.request(path, 503)
+        ledger.chmod(0o600)
+        self.assertEqual(
+            self.db.execute("PRAGMA journal_mode=DELETE").fetchone()[0], "delete"
+        )
+        replacement = ledger.with_suffix(".next")
+        other = sqlite3.connect(replacement)
+        try:
+            replacement.chmod(0o600)
+            self.db.backup(other)
+            other.execute("INSERT INTO usage SELECT * FROM usage LIMIT 1")
+            other.commit()
+        finally:
+            other.close()
+        self.db.close()
+        self.assertEqual(count(), before + 1)
+        replacement.replace(ledger)
+        self.assertEqual(count(), before + 2)
 
     def test_access(self):
         self.start()
@@ -288,6 +401,13 @@ class Dashboard(unittest.TestCase):
         self.request("/api/usage/logs?offset=-1", 400)
         self.logs.chmod(0o644)
         self.request("/api/usage/logs", 503)
+        self.logs.chmod(0o600)
+        self.assertEqual(get("logs"), logs)
+        archive = Path(str(self.logs) + ".1")
+        self.logs.rename(archive)
+        self.logs.write_text("{malformed}\n")
+        self.logs.chmod(0o600)
+        self.assertEqual(get("logs"), logs)
         self.logs.unlink()
         self.logs.symlink_to(self.src)
         self.request("/api/usage/logs", 503)

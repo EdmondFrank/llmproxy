@@ -135,11 +135,14 @@ def rss(pid):
     )
 
 
-async def dashboard_load(file, stop, access_log):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    token = secrets.token_urlsafe(36)
+async def dashboard_load(file, stop, access_log, embedded=None):
+    if embedded:
+        port, token = embedded
+    else:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        token = secrets.token_urlsafe(36)
 
     def query(path, headers, body=None):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -150,39 +153,49 @@ async def dashboard_load(file, stop, access_log):
         assert r.status == 200
         return r, json.loads(data)
 
-    with subprocess.Popen(
-        [BIN, "dashboard", "--config", file, "--port", str(port)],
-        env=dict(LLMPROXY_DASHBOARD_TOKEN=token),
-    ) as dashboard:
-        try:
-            await aio.sleep(0.2)
-            r, data = query(
-                "login",
-                {"Origin": f"http://127.0.0.1:{port}", "X-LLM-Dashboard": "login"},
-                token,
+    dashboard = None
+    if not embedded:
+        dashboard = subprocess.Popen(
+            [BIN, "dashboard", "--config", file, "--port", str(port)],
+            env=dict(LLMPROXY_DASHBOARD_TOKEN=token),
+        )
+    try:
+        await aio.sleep(0.2)
+        r, data = query(
+            "login",
+            {"Origin": f"http://127.0.0.1:{port}", "X-LLM-Dashboard": "login"},
+            token,
+        )
+        hdr = {
+            "X-LLM-Dashboard": data["session"],
+            "Cookie": r.getheader("Set-Cookie").split(";")[0],
+        }
+        routes = ["summary", "trends", "models", "requests"]
+        if access_log:
+            routes.append("logs")
+        n = 0
+        while not stop.is_set():
+            await aio.to_thread(
+                query,
+                "usage/" + routes[n % len(routes)],
+                hdr,
             )
-            hdr = {
-                "X-LLM-Dashboard": data["session"],
-                "Cookie": r.getheader("Set-Cookie").split(";")[0],
-            }
-            routes = ["summary", "trends", "models", "requests"]
-            if access_log:
-                routes.append("logs")
-            n = 0
-            while not stop.is_set():
-                await aio.to_thread(
-                    query,
-                    "usage/" + routes[n % len(routes)],
-                    hdr,
-                )
-                n += 1
-                await aio.sleep(0.04)
-            print("queries", n, "dashboard MiB", rss(dashboard.pid))
-        finally:
+            n += 1
+            await aio.sleep(0.04)
+        print(
+            "queries",
+            n,
+            "dashboard MiB",
+            rss(dashboard.pid) if dashboard else "embedded",
+        )
+        assert n > 0
+    finally:
+        if dashboard:
             dashboard.terminate()
+            dashboard.wait(5)
 
 
-async def run(root, port, waves, dashboard, access_log):
+async def run(root, port, waves, dashboard, access_log, embedded, concurrency):
     sock = str(root / "data.sock")
     db = root / "usage.sqlite"
     file = root / "config.json"
@@ -209,11 +222,23 @@ async def run(root, port, waves, dashboard, access_log):
         clients=[dict(name="test", models=["mock"], secret="env:CLIENT")],
         routes=[dict(name="test", provider="local")],
     )
+    admin = str(root / "admin.sock")
+    ui = None
+    env = dict(
+        CLIENT=TOKEN, UPSTREAM=secrets.token_hex(24), BACKUP=secrets.token_hex(24)
+    )
+    if embedded:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            ui = (listener.getsockname()[1], secrets.token_hex(32))
+        env["LLMPROXY_DASHBOARD_TOKEN"] = ui[1]
     file.write_text(
         json.dumps(
             dict(
                 version=1,
                 server=dict(unix_socket=sock),
+                admin_socket=admin,
+                dashboard=dict(enabled=embedded, port=ui[0] if ui else 9072),
                 usage_db=str(db),
                 access_log=access_log,
                 gateway=gateway,
@@ -222,9 +247,7 @@ async def run(root, port, waves, dashboard, access_log):
     )
     proc = subprocess.Popen(
         [BIN, "serve", "--config", file],
-        env=dict(
-            CLIENT=TOKEN, UPSTREAM=secrets.token_hex(24), BACKUP=secrets.token_hex(24)
-        ),
+        env=env,
     )
     samples = []
 
@@ -292,7 +315,7 @@ async def run(root, port, waves, dashboard, access_log):
             if Path(sock).exists():
                 break
             await aio.sleep(0.01)
-        if dashboard:
+        if dashboard or embedded:
             src = root / "history"
             src.write_text(
                 json.dumps(
@@ -316,7 +339,7 @@ async def run(root, port, waves, dashboard, access_log):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            queries = aio.create_task(dashboard_load(file, stop, access_log))
+            queries = aio.create_task(dashboard_load(file, stop, access_log, ui))
         print("start MiB", rss(proc.pid))
         monitor = aio.create_task(sample())
         print("case passed total hits peak rps first50 first95 end50 end95 peakMiB")
@@ -324,8 +347,11 @@ async def run(root, port, waves, dashboard, access_log):
         for n in (16, 64):
             await batch("stream", n, 4)
         for wave in range(waves):
-            await batch("wave", 500)
-            if fixture.peak != 500:
+            if queries and queries.done():
+                await queries
+                raise RuntimeError("dashboard stopped early")
+            await batch("wave", concurrency)
+            if fixture.peak != concurrency:
                 failed += 1
             if (wave + 1) % 10 == 0:
                 print("wave checkpoint", wave + 1, "MiB", rss(proc.pid))
@@ -337,6 +363,46 @@ async def run(root, port, waves, dashboard, access_log):
         await batch("recovery", 24)
         await aio.sleep(2)
         print("idle MiB", rss(proc.pid))
+        stop.set()
+        if queries:
+            await queries
+            queries = None
+        reader, writer = await aio.open_unix_connection(admin)
+        try:
+            writer.write(
+                b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            await writer.drain()
+            metrics = await aio.wait_for(reader.read(), 5)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        assert b" 200 " in metrics.splitlines()[0]
+        lines = metrics.splitlines()
+        for line in lines:
+            if line.startswith(
+                (
+                    b"llmproxy_worker_",
+                    b"llmproxy_curl_",
+                    b"llmproxy_event_scratch_",
+                    b"llmproxy_access_log_dropped_total",
+                )
+            ):
+                print(line.decode())
+        if b"llmproxy_worker_starts_total 4" not in lines:
+            failed += 1
+        if concurrency >= 500 and b"llmproxy_curl_fd_limited 0" not in lines:
+            failed += 1
+        for name in (
+            "worker_unexpected_exits",
+            "worker_discarded_connections",
+            "curl_multi_poll_errors",
+            "curl_multi_perform_errors",
+            "curl_fd_rejections",
+            "access_log_dropped",
+        ):
+            if f"llmproxy_{name}_total 0".encode() not in lines:
+                failed += 1
         await batch("drain", 16)
         if await aio.to_thread(proc.wait, 10) != 0:
             failed += 1
@@ -376,11 +442,21 @@ async def run(root, port, waves, dashboard, access_log):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--waves", type=int, default=2, help="number of 500-stream waves"
+        "--waves", type=int, default=2, help="number of streaming waves"
     )
-    parser.add_argument("--dashboard", action="store_true")
+    ui = parser.add_mutually_exclusive_group()
+    ui.add_argument("--dashboard", action="store_true")
+    ui.add_argument("--embedded-dashboard", action="store_true")
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=500,
+        help="concurrent streams per wave (1-640)",
+    )
     parser.add_argument("--access-log", action="store_true")
     args = parser.parse_args()
+    if not 1 <= args.concurrency <= 640:
+        parser.error("--concurrency must be 1-640")
     if args.waves < 1:
         parser.error("--waves must be positive")
     with tempfile.TemporaryDirectory(dir="/tmp") as root:
@@ -393,6 +469,8 @@ async def main():
                 args.waves,
                 args.dashboard,
                 args.access_log,
+                args.embedded_dashboard,
+                args.concurrency,
             )
 
 

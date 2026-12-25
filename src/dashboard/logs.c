@@ -6,6 +6,7 @@
 #include <event2/keyvalq_struct.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 
 #define TAIL_BYTES (1u << 20)
 #define TAIL_LINES 2000
@@ -33,6 +34,36 @@ static const char query[] =
     "AND (?7='' OR outcome=?7) AND (?8='' OR CAST(status AS TEXT)=?8) "
     "AND (?9='' OR request_id=?9)";
 
+// The single libevent thread owns these resources. Never retain an open log
+// descriptor: rotation and private-file checks must apply on every request.
+static char *buf;
+static sqlite3 *parser;
+static sqlite3_stmt *stmt;
+static atomic_size_t scratch_bytes;
+
+size_t dashboard_scratch_bytes(void) { return atomic_load(&scratch_bytes); }
+
+void dashboard_logs_close(void) {
+    sqlite3_finalize(stmt);
+    stmt=NULL;
+    if (parser) sqlite3_close(parser);
+    parser=NULL;
+    free(buf);
+    buf=NULL;
+    atomic_store(&scratch_bytes,0);
+}
+
+static bool prepare_logs(void) {
+    if (stmt) return true;
+    buf=malloc(TAIL_BYTES);
+    if (!buf || sqlite3_open(":memory:",&parser) || sqlite3_prepare_v2(parser,query,-1,&stmt,NULL)) {
+        dashboard_logs_close();
+        return false;
+    }
+    atomic_store(&scratch_bytes,TAIL_BYTES);
+    return true;
+}
+
 int dashboard_logs(const char *dbpath,struct evkeyvalq *params,struct evbuffer *out) {
     const char *names[]={"start","end","client","provider","model","outcome","status","request_id"};
     const char *offset=param(params,"offset");
@@ -40,11 +71,9 @@ int dashboard_logs(const char *dbpath,struct evkeyvalq *params,struct evbuffer *
     int skip=atoi(offset);
     if (skip>=TAIL_LINES) return 400;
     if (!private_path(dbpath) || strlen(dbpath)+sizeof ACCESS_SUFFIX+3>PATH_MAX) return 503;
-    sqlite3 *db=NULL;
-    sqlite3_stmt *stmt=NULL;
+    if (!prepare_logs()) return 503;
     int result=503;
-    char *buf=malloc(TAIL_BYTES+1);
-    if (!buf || sqlite3_open(":memory:",&db) || sqlite3_prepare_v2(db,query,-1,&stmt,NULL)) goto done;
+    size_t touched=0;
     for (int i=0;i<8;i++) {
         const char *v=param(params,names[i]);
         if (strlen(v)>256) { result=400; goto done; }
@@ -65,6 +94,7 @@ int dashboard_logs(const char *dbpath,struct evkeyvalq *params,struct evbuffer *
         off_t start=st.st_size-(off_t)size;
         ssize_t n=pread(fd,buf,size,start);
         close(fd);
+        if (n>0 && (size_t)n>touched) touched=(size_t)n;
         if (n<0 || (size_t)n!=size) goto done;
         remaining-=size;
         size_t end=size;
@@ -90,8 +120,12 @@ int dashboard_logs(const char *dbpath,struct evkeyvalq *params,struct evbuffer *
     evbuffer_add(out,"]",1);
     result=200;
 done:
-    sqlite3_finalize(stmt);
-    if (db) sqlite3_close(db);
-    free(buf);
+    // Release all SQLITE_STATIC request parameters before libevent frees them.
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    // Keep the scrub observable even when the buffer is about to be freed.
+    void *(*volatile wipe)(void *,int,size_t)=memset;
+    wipe(buf,0,touched);
+    if (result==503) dashboard_logs_close();
     return result;
 }

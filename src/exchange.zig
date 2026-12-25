@@ -192,8 +192,8 @@ const Exchange = struct {
             if (self.up == .chat) self.done = true;
             return;
         }
-        var scratch = std.heap.ArenaAllocator.init(heap);
-        defer scratch.deinit();
+        var scratch = @import("event_scratch.zig").Scope.begin();
+        defer scratch.end();
         const a = scratch.allocator();
         const v = try p.parse(a, raw);
         const kind = s(v, "type");

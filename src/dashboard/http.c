@@ -1,5 +1,6 @@
 // One event loop, either standalone or on a dedicated gateway thread.
 #include <pthread.h>
+#include <stdatomic.h>
 #include "db.h"
 #include <event2/event.h>
 #include <event2/http.h>
@@ -20,6 +21,22 @@ struct session { char id[65],csrf[65]; time_t expires; int fd_scope; };
 static struct session sessions[64];
 static unsigned cursor;
 static bool logs_enabled;
+extern void dashboard_logs_close(void);
+extern void dashboard_reader_close(void);
+static atomic_uint_fast64_t queries,errors,elapsed_ns;
+
+void dashboard_query_stats(uint64_t *count,uint64_t *failed,uint64_t *nanos) {
+    *count=atomic_load(&queries);
+    *failed=atomic_load(&errors);
+    *nanos=atomic_load(&elapsed_ns);
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (uint64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
 extern int dashboard_logs(const char *,struct evkeyvalq *,struct evbuffer *);
 static const char *secret,*db,*admin,*html,*css,*js,*service;
 static uint32_t address;
@@ -147,8 +164,12 @@ static void handle(struct evhttp_request *req,void *arg) {
         if(csv)type="text/csv; charset=utf-8";
         evhttp_add_header(headers,"Content-Disposition",csv?"attachment; filename=usage.csv":"attachment; filename=usage.json");
     }
+    uint64_t started=monotonic_ns();
     if(!strcmp(route,"logs"))code=logs_enabled?dashboard_logs(db,&params,out):404;
     else code=analytics(db,route,&params,out,false);
+    atomic_fetch_add(&elapsed_ns,monotonic_ns()-started);
+    atomic_fetch_add(&queries,1);
+    if(code>=500)atomic_fetch_add(&errors,1);
     evhttp_clear_headers(&params);
 done:
     if(code!=200){evbuffer_drain(out,evbuffer_get_length(out));evbuffer_add_printf(out,"{\"status\":%d}",code);}
@@ -172,6 +193,8 @@ static void stop_loop(evutil_socket_t fd,short flags,void *arg) {
 }
 static void *dispatch(void *arg) {
     if(event_base_dispatch(arg)!=0)fputs("llmproxy: dashboard loop exited unexpectedly\n",stderr);
+    dashboard_reader_close();
+    dashboard_logs_close();
     return NULL;
 }
 void dashboard_stop(void) {
@@ -213,6 +236,8 @@ bool dashboard_serve(const char *path,bool logs,const char *sock,uint16_t listen
         goto done;
     }
     ok=event_base_dispatch(base)==0;
+    dashboard_reader_close();
+    dashboard_logs_close();
 done:
     if(timer)event_free(timer);
     evhttp_free(http);

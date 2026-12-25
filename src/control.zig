@@ -13,6 +13,49 @@ extern fn wall_clock() i64;
 extern fn access_dropped() u64;
 extern fn busy_count(i: usize) c_uint;
 
+extern fn process_resident_bytes() u64;
+extern fn usage_cache_bytes() c_uint;
+extern fn dashboard_reader_cache_bytes() c_uint;
+extern fn dashboard_scratch_bytes() usize;
+extern fn dashboard_query_stats(count: *u64, failed: *u64, nanos: *u64) void;
+
+fn dashboardMetrics(buf: *std.ArrayList(u8), a: std.mem.Allocator) !void {
+    var count: u64 = undefined;
+    var failed: u64 = undefined;
+    var nanos: u64 = undefined;
+    dashboard_query_stats(&count, &failed, &nanos);
+    const rss = process_resident_bytes();
+    if (rss != 0) try buf.print(a, "llmproxy_process_resident_bytes {d}\n", .{rss});
+    try buf.print(a, "llmproxy_usage_db_cache_bytes {d}\n", .{usage_cache_bytes()});
+    try buf.print(a, "llmproxy_dashboard_reader_cache_bytes {d}\n", .{dashboard_reader_cache_bytes()});
+    try buf.print(a, "llmproxy_dashboard_scratch_bytes {d}\n", .{dashboard_scratch_bytes()});
+    try buf.print(a, "llmproxy_dashboard_queries_total {d}\nllmproxy_dashboard_query_errors_total {d}\n", .{ count, failed });
+    try buf.print(a, "llmproxy_dashboard_query_duration_seconds_sum {d}.{d:0>9}\nllmproxy_dashboard_query_duration_seconds_count {d}\n", .{ nanos / std.time.ns_per_s, nanos % std.time.ns_per_s, count });
+}
+
+const WorkerStats = extern struct {
+    starts: u64,
+    exits: u64,
+    unexpected: u64,
+    discarded: u64,
+    perform_errors: u64,
+    poll_errors: u64,
+    fd_rejections: u64,
+    active: [4]c_uint,
+    fd_limited: bool,
+};
+extern fn worker_snapshot(out: *WorkerStats) void;
+
+fn workerMetrics(buf: *std.ArrayList(u8), a: std.mem.Allocator) !void {
+    var w: WorkerStats = undefined;
+    worker_snapshot(&w);
+    try buf.print(a, "llmproxy_worker_starts_total {d}\nllmproxy_worker_exits_total {d}\n", .{ w.starts, w.exits });
+    try buf.print(a, "llmproxy_worker_unexpected_exits_total {d}\nllmproxy_worker_discarded_connections_total {d}\n", .{ w.unexpected, w.discarded });
+    try buf.print(a, "llmproxy_curl_multi_perform_errors_total {d}\nllmproxy_curl_multi_poll_errors_total {d}\n", .{ w.perform_errors, w.poll_errors });
+    try buf.print(a, "llmproxy_curl_fd_limited {d}\nllmproxy_curl_fd_rejections_total {d}\n", .{ @intFromBool(w.fd_limited), w.fd_rejections });
+    for (w.active, 0..) |count, i| try buf.print(a, "llmproxy_worker_active_connections{{worker=\"io{d}\"}} {d}\n", .{ i, count });
+}
+
 const Health = struct {
     failures: u32 = 0,
     until: u64 = 0,
@@ -275,10 +318,13 @@ export fn control_finish(t: *Ticket, dispatched: bool, completed: bool, status: 
 
 pub fn report(a: std.mem.Allocator, config: cfg.Config, metrics: bool, draining: bool) !Str {
     var buf: std.ArrayList(u8) = .empty;
+    if (metrics) try dashboardMetrics(&buf, a);
     control_lock();
     defer control_unlock();
     const now = cache_now();
     if (metrics) {
+        try workerMetrics(&buf, a);
+        try @import("event_scratch.zig").report(&buf, a);
         try buf.print(a, "llmproxy_access_log_dropped_total {d}\n", .{access_dropped()});
         try buf.print(a, "llmproxy_draining {d}\n", .{@intFromBool(draining)});
         try buf.print(a, "llmproxy_generation {d}\nllmproxy_reload_failures_total {d}\nllmproxy_rejected_total {d}\nllmproxy_completed_total {d}\nllmproxy_tokens_total {d}\nllmproxy_cost_usd_total {d}\n", .{ generation, failed_reload, rejected, usage_count, usage_tokens, usage_cost });

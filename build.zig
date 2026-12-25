@@ -23,7 +23,11 @@ pub fn build(b: *std.Build) void {
     }
     mod.linkSystemLibrary("libevent", .{ .use_pkg_config = .force });
     mod.linkSystemLibrary("sqlite3", .{});
-    mod.linkSystemLibrary("curl", .{});
+    if (b.option([]const u8, "curl-prefix", "Installation prefix of a poll-capable libcurl")) |prefix| {
+        mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
+        mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
+        mod.linkSystemLibrary("curl", .{ .use_pkg_config = .no });
+    } else mod.linkSystemLibrary("curl", .{});
     const exe = b.addExecutable(.{ .name = "llmproxy", .root_module = mod });
     b.installArtifact(exe);
     const test_cmd = b.addSystemCommand(&.{"python3"});
@@ -31,6 +35,13 @@ pub fn build(b: *std.Build) void {
     test_cmd.addArtifactArg(exe);
     const tests = b.step("test", "Local integration tests");
     tests.dependOn(&test_cmd.step);
+    const scratch_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/event_scratch.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    tests.dependOn(&b.addRunArtifact(scratch_tests).step);
     const gateway = b.addSystemCommand(&.{"python3"});
     gateway.addFileArg(b.path("tests/gateway.py"));
     gateway.addArtifactArg(exe);

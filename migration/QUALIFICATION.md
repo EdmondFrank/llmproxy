@@ -23,7 +23,11 @@ If you exported a private route snapshot (see [ROLLOUT.md](ROLLOUT.md)), replay 
 python3 migration/verify.py /path/to/private/export-dir
 ```
 
-`bench/qualify.py` requires ample file descriptors (`ulimit -n 10000` for high-concurrency wave runs) and an idle host. `--waves 120` runs 60,000 requests and takes several minutes.
+`bench/qualify.py` requires ample file descriptors (`ulimit -n 10000` for high-concurrency wave runs) and an idle host. `--waves 120` runs 60,000 wave requests at the default concurrency, plus the other cases, and takes several minutes.
+
+For a macOS high-concurrency build, use `zig build -Doptimize=ReleaseSafe -Dcurl-prefix="$(brew --prefix curl)"` and verify the linked library with `otool -L zig-out/bin/llmproxy`. Raising the descriptor limit alone cannot fix a select-based libcurl. Run `python3 bench/qualify.py --embedded-dashboard --access-log --waves 120` to exercise a single process. Use `--dashboard` instead for a separate dashboard process, or omit both to isolate transport. `--concurrency N` sets the wave size (1–640). No failed stream is retried.
+
+Require four worker starts, zero unexpected exits, zero curl poll/perform errors, no descriptor rejections or dropped logs, the requested peak concurrency, and exact ledger reconciliation. For high concurrency require `llmproxy_curl_fd_limited 0`. Compare RSS checkpoints and post-load RSS separately: a successful ledger does not establish a memory plateau.
 
 ## Native streaming and termination
 

@@ -10,6 +10,30 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+
+// Current RSS, not the high-water value returned by getrusage.
+uint64_t process_resident_bytes(void) {
+#ifdef __APPLE__
+    mach_task_basic_info_data_t info;
+    mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
+    if(task_info(mach_task_self(),MACH_TASK_BASIC_INFO,(task_info_t)&info,&count)==KERN_SUCCESS)
+        return info.resident_size;
+#elif defined(__linux__)
+    FILE *f=fopen("/proc/self/statm","r");
+    if(f){
+        unsigned long long pages;
+        int ok=fscanf(f,"%*s %llu",&pages);
+        fclose(f);
+        long size=sysconf(_SC_PAGESIZE);
+        if(ok==1 && size>0)return pages*(uint64_t)size;
+    }
+#endif
+    return 0;
+}
+
 extern uint64_t cache_now(void);
 static int server=-1, peer=-1;
 static const char *filename;
