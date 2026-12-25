@@ -54,3 +54,6 @@ secrets/
 *.swo
 *~
 .DS_Store
+
+# Git fast-import crash reports
+fast_import_crash_*
