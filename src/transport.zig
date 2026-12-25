@@ -3,6 +3,7 @@ const mem = std.mem;
 const eq = std.ascii.eqlIgnoreCase;
 extern fn transfer(ctx: *anyopaque, url: [*:0]const u8, headers: [*]const [*:0]const u8, count: usize, post: bool) bool;
 extern fn enqueue(ctx: *anyopaque, bytes: [*]const u8, len: usize) bool;
+extern fn correlation_header(ctx: *anyopaque) bool;
 extern fn adapter_body(ctx: *anyopaque, bytes: [*]const u8, len: usize) c_int;
 extern fn observe_chunk(ctx: *anyopaque, data: [*]const u8, len: usize) void;
 extern fn reserve_chunk(ctx: *anyopaque, len: usize) bool;
@@ -34,7 +35,7 @@ export fn on_header(ptr: [*]const u8, size: usize, n: usize, r: *Response) usize
         var buf: [96]u8 = undefined;
         const status = std.fmt.bufPrint(&buf, "HTTP/1.1 {d} Upstream\r\nConnection: close\r\n", .{r.status}) catch return 0;
         r.committed = true;
-        if (!send(r.ctx, status)) return 0;
+        if (!send(r.ctx, status) or !correlation_header(r.ctx)) return 0;
     } else if (r.committed) {
         if (line.len == 0) {
             if (r.hasBody() and !send(r.ctx, "Transfer-Encoding: chunked\r\n")) return 0;

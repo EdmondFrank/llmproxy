@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+ulimit -c 0
+url=http://127.0.0.1:9072/dashboard
+case "${1:-}" in
+  '') exec /usr/bin/open "$url" ;;
+  --copy) ;;
+  *) echo 'Usage: llmproxy-dashboard [--copy]' >&2; exit 2 ;;
+esac
+# Explicit opt-in only: clipboard managers may retain copied material.
+/usr/bin/open "$url"
+exec /usr/bin/env -i HOME="$HOME" ENVLESS_ROOT="${LLMPROXY_ENVLESS_ROOT:-$HOME/.config/envless}" PATH=/usr/bin:/bin \
+  "$HOME/.cargo/bin/envless" exec --env=llmproxy-dashboard -- /opt/homebrew/bin/python3 -c '
+import os, subprocess, time
+secret = os.environ.pop("LLMPROXY_DASHBOARD_TOKEN").encode()
+subprocess.run(["/usr/bin/pbcopy"], input=secret, check=True)
+try:
+    time.sleep(60)
+finally:
+    if subprocess.check_output(["/usr/bin/pbpaste"]) == secret:
+        subprocess.run(["/usr/bin/pbcopy"], input=b"", check=True)
+'

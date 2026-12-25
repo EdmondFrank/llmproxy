@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [{"if":{"properties":{"access_log":{"const":true}},"required":["access_log"]},"then":{"required":["usage_db"]}}],
   "title": "llmproxy v1",
   "type": "object",
   "properties": {
@@ -72,6 +73,7 @@
     "gateway": {
       "$ref": "#/$defs/sections"
     },
+    "access_log": { "type": "boolean", "default": false },
     "usage_db": {
       "type": "string",
       "pattern": "^/.+"

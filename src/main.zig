@@ -3,11 +3,14 @@ const admin = @import("admin.zig");
 const otp = @import("otpz");
 const transport = @import("transport.zig");
 extern fn usage_open(path: [*:0]const u8) bool;
+extern fn access_open(path: [*:0]const u8) bool;
+extern fn access_close() void;
 extern fn usage_close() void;
 extern fn start_listener(socket: ?[*:0]const u8, port: u16) c_int;
 extern fn wg_refresh(service: [*:0]const u8, address: u32, port: u16) void;
 extern fn wg_close() void;
 extern fn stopping() bool;
+extern fn workers_pending() bool;
 extern fn request_stop() void;
 extern fn shutdown_listener() void;
 extern fn launch() ?*anyopaque;
@@ -53,6 +56,8 @@ pub fn main(init: std.process.Init) !void {
         if (!usage_open(db.ptr)) return error.DatabaseOpen;
     };
     defer usage_close();
+    if (action == .serve and action.serve.access_log and !access_open(action.serve.usage_db.?.ptr)) return error.AccessLogOpen;
+    defer access_close();
     if (start_listener(socket, if (action == .serve) action.serve.port else 0) != 0) return error.CheckSocketAndOrigin;
     defer shutdown_listener();
     defer wg_close();
@@ -81,7 +86,7 @@ pub fn main(init: std.process.Init) !void {
             wg_refresh(action.serve.wg_service.ptr, action.serve.wg_address, action.serve.port);
         try std.Io.sleep(init.io, .fromMilliseconds(25), .awake);
         round = (round + 1) % 80;
-        if (round % 10 != 0) continue;
+        if (round % 10 != 0 or !workers_pending()) continue;
         const infos = try otp.supervisor.whichChildren(top, init.gpa, 1000);
         defer init.gpa.free(infos);
         for (infos) |info| {

@@ -14,7 +14,8 @@ const Buf = std.ArrayList(u8);
 const cap = 1024 * 1024;
 extern fn set_exchange(ctx: *anyopaque, x: *Exchange, convert: bool) void;
 extern fn converted_write(ctx: *anyopaque, data: [*]const u8, len: usize) bool;
-extern fn charge_stream(ctx: *anyopaque, input: i64, output: i64, cost: f64) void;
+extern fn first_output(ctx: *anyopaque) void;
+extern fn charge_stream(ctx: *anyopaque, input: i64, output: i64, cost: f64, estimated: bool, limited: bool) void;
 extern fn usage_add(client: [*:0]const u8, provider: [*:0]const u8, model: [*:0]const u8, input: i64, output: i64, estimated: bool, cost: f64) void;
 var sequence = std.atomic.Value(u64).init(1);
 
@@ -79,7 +80,7 @@ const Exchange = struct {
         const input = self.input orelse self.estimate;
         const output = self.tokens();
         const cost = if (self.price) |rate| (@as(f64, @floatFromInt(input)) * rate.input_per_million + @as(f64, @floatFromInt(output)) * rate.output_per_million) / 1e6 else -1;
-        charge_stream(self.ctx, input, output, cost);
+        charge_stream(self.ctx, input, output, cost, self.input == null or self.generated == null, self.limited);
         usage_add(self.client.ptr, self.provider.ptr, self.model.ptr, input, output, self.input == null or self.generated == null, cost);
     }
     fn emit(self: *Exchange, a: A, event: Str, body: anytype) !void {
@@ -137,6 +138,7 @@ const Exchange = struct {
     }
     fn fragment(self: *Exchange, a: A, part: Str) !void {
         if (part.len == 0) return;
+        if (self.stream and self.text_bytes == 0) first_output(self.ctx);
         try self.finishSummary(a);
         self.text_bytes += part.len;
         if (self.down == self.up) return;
@@ -164,6 +166,7 @@ const Exchange = struct {
         self.has_text = true;
     }
     fn collectTool(self: *Exchange, index: i64, id: Str, name: Str, args: Str) !void {
+        if (self.stream and (name.len != 0 or args.len != 0)) first_output(self.ctx);
         if (self.down == self.up) return;
         if (index < 0 or index >= self.tools.len) return error.InvalidTool;
         self.tool_bytes += id.len + name.len + args.len;

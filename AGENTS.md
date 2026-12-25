@@ -27,6 +27,7 @@ For a focused run build first, then pass the binary to the matching Python suite
 
 | Change area | Start here | Regression coverage |
 | --- | --- | --- |
+| Independent dashboard, migration, auth | `src/dashboard.zig`, `src/dashboard/` | `tests/dashboard.py`, [browser checks](docs/dashboard.md) |
 | otpz lifecycle, HTTP framing, cancellation, VPN | `src/main.zig`, `src/io.c`, `src/transport.zig`, `src/wireguard.c` | `test.py`, `tests/pipeline.py` |
 | Config, aliases, auth, policy, PII, reasoning | `src/config.zig`, `src/routing.zig`, `src/gateway.zig`, `src/policy.zig`, `src/redact.c`, `src/reasoning.zig` | `tests/gateway.py`, `tests/pipeline.py` |
 | Request conversion, JSON/SSE output, persistence | `src/protocol.zig`, `src/exchange.zig`, `src/usage.c` | `tests/protocols.py` |

@@ -55,12 +55,17 @@ pub const Variant = struct {
 pub fn resolve(config: cfg.Config, requested: Str) !Variant {
     if (requested.len == 0 or requested.len > 512) return error.InvalidModel;
     for (requested) |ch| if (ch < 33 or ch > 126) return error.InvalidModel;
-    var model = requested;
-    for (config.data.aliases) |alias| if (eq(alias.name, requested)) {
-        model = alias.model;
-        break;
-    };
-    return Variant.split(model);
+    // Exact aliases win. A casing alias must also preserve Qwen modifiers.
+    for (config.data.aliases) |alias| if (eq(alias.name, requested)) return Variant.split(alias.model);
+    var variant = Variant.split(requested);
+    if (variant.modifiers != null) {
+        for (config.data.aliases) |alias| if (eq(alias.name, variant.base)) {
+            if (!std.ascii.startsWithIgnoreCase(alias.model, "qwen") or Variant.split(alias.model).modifiers != null) return error.InvalidModel;
+            variant.base = alias.model;
+            break;
+        };
+    }
+    return variant;
 }
 
 pub const Decision = struct { model: Variant, provider: cfg.Provider, route: Str, pool: ?usize, key: ?usize };

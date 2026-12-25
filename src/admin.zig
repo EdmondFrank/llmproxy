@@ -32,6 +32,7 @@ pub fn deinit() void {
 }
 fn compatible(old: config.Config, new: config.Config) bool {
     if (!eq(old.socket, new.socket) or old.port != new.port or !eq(old.usage_db orelse "", new.usage_db orelse "") or !eq(old.admin_socket orelse "", new.admin_socket orelse "")) return false;
+    if (old.access_log != new.access_log) return false;
     if (old.wg_address != new.wg_address or !eq(old.wg_service, new.wg_service)) return false;
     // Stable identities protect quotas, in-flight callbacks and reasoning namespaces.
     if (old.data.providers.len != new.data.providers.len or old.data.clients.len != new.data.clients.len) return false;

@@ -1,8 +1,10 @@
 # llmproxy — standalone Zig + otpz LLM gateway
 
-[User guide and quickstart](GUIDE.md) · [Agent instructions](AGENTS.md) · [Design](DESIGN.md)
+[User guide and quickstart](GUIDE.md) · [Emacs and AiderDesk](integrations/README.md) · [Agent instructions](AGENTS.md) · [Design](DESIGN.md)
 
-Requires Zig 0.17, libcurl, SQLite 3 (JSON support), pthreads, pkg-config and PCRE2 (libpcre2-8). Python 3 for tests. The default
+[Access logging](docs/logging.md) · [Usage dashboard](docs/dashboard.md) · [Historical migration](migration/TOKEN_USAGE.md)
+
+Requires Zig 0.17, libevent, libcurl, SQLite 3 (JSON support), pthreads, pkg-config and PCRE2 (libpcre2-8). Python 3 for tests. The default
 build uses a pinned otpz revision and content hash in `build.zig.zon`; use
 `zig build -Dotpz=../otpz` to build against a local sibling instead. Tested on macOS.
 

@@ -182,9 +182,18 @@ class Gateway(unittest.TestCase):
         model = "qwen3--unknown"
         self.assertEqual(json.loads(invoke("models", "resolve", model))["base"], model)
 
+    def test_case_alias_with_modifiers(self):
+        body = call({"model": "Qwen3--no-think+effort-medium"})[2]
+        self.assertEqual(body["model"], "qwen3")
+        self.assertEqual(body["reasoning_effort"], "medium")
+        self.assertFalse(body["chat_template_kwargs"]["enable_thinking"])
+        call({"model": "Qwen3--unknown"}, status=403)
+
     def test_models(self):
         models = call(endpoint="/v1/models")["data"]
-        self.assertEqual({m["id"] for m in models}, {"fast", "qwen3", "claude"})
+        self.assertEqual(
+            {m["id"] for m in models}, {"fast", "Qwen3", "qwen3", "claude"}
+        )
 
     def test_priority_and_protocol(self):
         self.assertEqual(
@@ -262,7 +271,10 @@ with (
                             models=["qwen3", "claude"],
                         )
                     ],
-                    aliases=[dict(name="fast", model="qwen3")],
+                    aliases=[
+                        dict(name="fast", model="qwen3"),
+                        dict(name="Qwen3", model="qwen3"),
+                    ],
                     routes=[
                         dict(name="default", provider="one"),
                         dict(

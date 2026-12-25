@@ -18,8 +18,12 @@ fn output(a: std.mem.Allocator, data: anytype) !void {
     try print("\n");
 }
 const help =
-    \\llmproxy 0.8.1
+    \\llmproxy 0.9.2
     \\  usage stats --config FILE
+    \\  dashboard --config FILE [--port 9072] [--wireguard]
+    \\  usage import-exhub|verify --config FILE --source FILE [--dry-run]
+    \\  usage export --config FILE --format csv|json
+    \\  usage rollback-exhub --config FILE
     \\  serve --config FILE
     \\  config validate|check|show --config FILE
     \\  providers list | models list --config FILE
@@ -38,7 +42,11 @@ pub fn run(init: std.process.Init) !Action {
         return .exit;
     }
     if (eq(args[0], "version") or eq(args[0], "--version")) {
-        try print("llmproxy 0.8.1\n");
+        try print("llmproxy 0.9.2\n");
+        return .exit;
+    }
+    if (eq(args[0], "dashboard") or (eq(args[0], "usage") and args.len > 1 and !eq(args[1], "stats"))) {
+        try @import("dashboard.zig").run(a, init.io, args);
         return .exit;
     }
     const serve = eq(args[0], "serve");

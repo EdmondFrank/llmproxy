@@ -112,6 +112,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if b"fixture-only" not in raw:
             self.send_error(400)
             return
+        if model == "chat-busy":
+            self.send_error(503, "fixture-private-error")
+            return
         result = frames(ep, stream)
         if model == "chat-reason":
             result.insert(
@@ -178,6 +181,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         self.wfile.write(encoded[9:])
 
 
+observed_ids = set()
+
+
 def call(ep, model, stream=False, override=None, status=200):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     body = payload(ep, model, stream, "fixture-only")
@@ -192,6 +198,10 @@ def call(ep, model, stream=False, override=None, status=200):
         },
     )
     with c.getresponse() as r:
+        request_id = r.getheader("X-LLMProxy-Request-ID")
+        if request_id:
+            assert len(request_id) == 32 and request_id not in observed_ids
+            observed_ids.add(request_id)
         assert r.status == status, (r.status, status)
         return r.read()
 
@@ -297,6 +307,13 @@ class Protocols(unittest.TestCase):
         with self.assertRaises(http.client.IncompleteRead):
             call("messages", "messages-wrong", True)
 
+    def test_access_errors(self):
+        call("chat", "chat-busy", status=503)
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        c.request("GET", "/v1/models", headers={"X-Request-ID": "fixture-private-id"})
+        self.assertEqual(c.getresponse().status, 401)
+        c.close()
+
     def test_estimate(self):
         self.assertIn("choices", json.loads(call("chat", "chat-est")))
 
@@ -319,7 +336,7 @@ with (
             name=ep,
             protocol={"chat": "openai", "messages": "anthropic"}.get(ep, ep),
             convert=True,
-            models=[ep + "-*"],
+            models=[ep + "-test", ep + "-*"],
             pool="test",
             base_url=f"http://127.0.0.1:{server.server_port}/"
             + ("v1beta" if ep == "gemini" else "v1"),
@@ -340,11 +357,24 @@ with (
             dict(
                 version=1,
                 usage_db=str(db),
+                access_log=True,
                 server=dict(http_port=port),
                 gateway=gateway,
             )
         )
     )
+    access = Path(str(db) + ".access.jsonl")
+    access.symlink_to(root / "must-not-create")
+    assert (
+        subprocess.run(
+            [BIN, "serve", "--config", file], env=ENV, capture_output=True, timeout=4
+        ).returncode
+        != 0
+    )
+    assert not (root / "must-not-create").exists()
+    access.unlink()
+    access.write_bytes(b"x" * ((4 << 20) - 1) + b"\n")
+    access.chmod(0o600)
     proc = subprocess.Popen(
         [BIN, "serve", "--config", file], env=ENV, stderr=subprocess.PIPE
     )
@@ -359,6 +389,45 @@ with (
     if not result.wasSuccessful():
         sys.exit(1)
     assert proc.returncode == 0
+    assert access.stat().st_mode & 0o777 == 0o600
+    assert Path(str(access) + ".1").stat().st_size == (4 << 20)
+    raw = access.read_bytes()
+    for forbidden in [
+        *ENV.values(),
+        "fixture-only",
+        "fixture summary",
+        "hello",
+        "fixture-private",
+        "chat-busy",
+    ]:
+        assert forbidden.encode() not in raw
+    logs = [json.loads(line) for line in raw.splitlines()]
+    assert len({r["request_id"] for r in logs}) == len(logs)
+    assert len(observed_ids) == len(logs) - 1 and observed_ids <= {
+        r["request_id"] for r in logs
+    }
+    observed_ids.clear()
+    assert any(
+        r["status"] == 401 and r["client"] == "" and r["outcome"] == "rejected"
+        for r in logs
+    )
+    assert any(
+        r["upstream_status"] == 503 and r["outcome"] == "upstream_error" for r in logs
+    )
+    assert sum(r["outcome"] == "interrupted" for r in logs) == 6
+    successes = [r for r in logs if r["outcome"] == "completed"]
+    assert len(successes) == 35
+    assert sum(r["estimated"] for r in successes) == 1
+    assert all(r["client"] == "editor" for r in successes)
+    assert all(r["ttft_ms"] is None for r in successes if not r["stream"])
+    streamed = [r for r in successes if r["stream"] and r["model"].endswith("-test")]
+    assert len(streamed) == 16 and all(
+        0 <= r["ttft_ms"] <= r["duration_ms"] for r in streamed
+    )
+    assert all(
+        r["input"] == 11 and r["output"] == 7 and abs(r["cost_usd"] - 57e-6) < 1e-10
+        for r in streamed
+    )
     # No ledger, admin socket or quotas: native terminal checks must still run.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -379,6 +448,7 @@ with (
             proc.terminate()
         proc.wait(10)
         server.shutdown()
+    assert not observed_ids
     assert db.stat().st_mode & 0o077 == 0
     with sqlite3.connect(db) as con:
         assert con.execute("select count(*) from usage").fetchone() == (35,)

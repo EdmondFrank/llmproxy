@@ -12,6 +12,7 @@ migration/generated*/
 *.db
 *.sock
 *.log*
+*.access.jsonl*
 *.pem
 *.key
 config/local*.json

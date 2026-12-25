@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Usage · llmproxy</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong><b>∿</b> llmproxy</strong><span>Usage console</span>
+      <div class="grow"></div>
+      <button id="theme">Theme</button
+      ><button id="logout" hidden>Sign out</button>
+    </header>
+    <form id="login">
+      <small>PRIVATE WORKSPACE</small>
+      <h1>Token usage</h1>
+      <p>Use your dashboard credential, not an inference API key.</p>
+      <label
+        >Dashboard token<input
+          id="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          maxlength="256" /></label
+      ><button class="primary">Sign in</button>
+      <p id="loginerror" role="alert"></p>
+    </form>
+    <main hidden id="app">
+      <section class="top">
+        <div>
+          <small>ANALYTICS / UTC</small>
+          <h1>Token usage</h1>
+        </div>
+        <div class="grow"></div>
+        <span id="updated"></span><button id="refresh">Refresh</button
+        ><button id="csv">CSV ↓</button><button id="json">JSON ↓</button>
+      </section>
+      <section id="filters">
+        <label
+          >Period<select id="range">
+            <option value="1">Today</option>
+            <option value="yesterday">Yesterday</option>
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="all">All time</option>
+            <option value="custom">Custom</option>
+          </select></label
+        ><label>From<input id="start" type="date" /></label
+        ><label>Through<input id="end" type="date" /></label
+        ><label
+          >Source<select id="source">
+            <option value="">All sources</option>
+            <option value="native">Native</option>
+            <option value="exhub">ExHub</option>
+          </select></label
+        ><label>Model<select id="model"></select></label
+        ><label>Provider<select id="provider"></select></label
+        ><label>Client<select id="client"></select></label
+        ><button id="reset">Reset</button>
+      </section>
+      <p id="error" role="alert"></p>
+      <div id="cards"></div>
+      <nav id="nav"></nav>
+      <section id="overview">
+        <article>
+          <div class="top">
+            <h2>Token trend</h2>
+            <span class="in">● Input</span><span class="out">● Output</span>
+            <div class="grow"></div>
+            <select id="unit" aria-label="Group by">
+              <option value="day">Daily</option>
+              <option value="week">Weekly</option>
+              <option value="month">Monthly</option>
+            </select>
+          </div>
+          <div id="chart"></div>
+        </article>
+        <article>
+          <h2>Top models</h2>
+          <div id="ranking"></div>
+        </article>
+        <article class="wide">
+          <h2>Daily activity</h2>
+          <div id="heat"></div>
+        </article>
+      </section>
+      <article hidden id="details">
+        <h2 id="heading"></h2>
+        <p id="caption"></p>
+        <div id="logfilters" hidden class="top">
+          <label
+            >Outcome<select id="outcome">
+              <option value="">All outcomes</option>
+            </select></label
+          >
+          <label
+            >HTTP status<input
+              id="status"
+              inputmode="numeric"
+              maxlength="3"
+              placeholder="e.g. 429"
+          /></label>
+          <label
+            >Request ID<input
+              id="request_id"
+              maxlength="32"
+              placeholder="Exact ID"
+          /></label>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead id="columns"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="top" id="pages">
+          <button id="prev">Previous</button><span id="page"></span
+          ><button id="next">Next</button>
+        </div>
+      </article>
+      <footer>
+        ExHub records are daily model aggregates; client and token estimation
+        status are unavailable. Native rows are individual completed requests.
+        Costs are estimates, not invoices. Historical overlap cannot be ruled
+        out. Refreshes every minute.
+      </footer>
+    </main>
+  </body>
+</html>

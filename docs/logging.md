@@ -1,0 +1,32 @@
+# Gateway access logging · 0.9.2
+
+Opt in with top-level `"access_log": true` alongside `usage_db`. Disabled by default. The gateway and dashboard must both run the new build and read the same config. Upgrade the scheduled importer binary too: older strict parsers reject the new field. Changing the flag requires process replacement, not hot reload. Do not deploy without authorization; preserve the old config and service binaries for rollback. Restore the prior config before going back to old binaries.
+
+Logs are named by appending `.access.jsonl` to the ledger filename. Example after enabling on the production Mac:
+
+```sh
+root="$HOME/Library/Application Support/llmproxy/gateway"
+tail -F "$root/usage.sqlite.access.jsonl"
+# Recent failures and cancellations:
+tail -n 500 "$root/usage.sqlite.access.jsonl" | jq -c 'select(.outcome != "completed")'
+# Dropped records (since process start):
+curl -q --noproxy '*' -fsS --unix-socket "$root/admin.sock" http://localhost/metrics | grep llmproxy_access_log_dropped_total
+```
+
+The original `~/Library/Logs/llmproxy/{service,error}.log` files remain lifecycle logs. This feature does not log dashboard sign-ins or importer actions.
+
+## Interpreting a record
+
+One record is queued on connection teardown, including early rejections and cancellations. `ts` is the accept time in Unix seconds. The generated `request_id` matches the `X-LLMProxy-Request-ID` response header, independent of client or provider IDs. Times use monotonic milliseconds from accept. `ttft_ms` measures first parsed streaming text or tool name/arguments, not HTTP headers, keepalives or reasoning. It is null for buffered requests or if no output was observed. `duration_ms` includes downstream flushing.
+
+`status` is the selected HTTP status; `upstream_status` is the upstream response status. Zero means unavailable. A 200 may still be `interrupted` after headers committed. Other outcomes include `completed`, `limited`, `cancelled`, `rejected`, `upstream_error`, `timeout`, `connect_error`, `dns_error`, `tls_error` and `transport_error`. Null token counts, estimation flags or costs mean unavailable. The usage ledger, not this best-effort log, is the accounting source.
+
+Only authenticated client names and configured provider and model labels are recorded. Arbitrary wildcard model IDs are omitted. Never use sensitive config labels. No prompts, response bodies, raw error text, URLs, credentials or incoming header values are copied. Treat log files as private. Owner-only directory and files are required. The active log rotates at 4 MiB and keeps four numbered backups (20 MiB total for gateway-written records). A private 2,048-record queue buffers writes. Overload or I/O failures increment the drop counter rather than blocking inference; graceful shutdown drains the queue. A crash can lose pending records.
+
+## Dashboard
+
+Open **Logs** after signing in. The authenticated `GET /api/usage/logs` tail reads the newest 2,000 lines or 1 MiB, whichever comes first, across rotation. Filters include UTC dates, client, provider, model, HTTP status, outcome and exact request ID. Pages show 50 records; the API returns one extra row when available. Refreshing can shift offsets. Summary cards, CSV and JSON exports remain usage-only. For older entries inspect the private numbered files locally.
+
+## Verification
+
+Run `DASHBOARD_BROWSER=1 zig build test -Doptimize=ReleaseSafe` and `python3 bench/qualify.py --dashboard --access-log --waves 28` after a ReleaseSafe build. The benchmark uses local mock providers and checks rotation, cancellations, upstream errors, stream interruption, and usage reconciliation.

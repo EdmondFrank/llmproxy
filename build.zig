@@ -18,6 +18,10 @@ pub fn build(b: *std.Build) void {
     mod.linkSystemLibrary("libpcre2-8", .{ .use_pkg_config = .force });
     mod.addCSourceFile(.{ .file = b.path("src/usage.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
     mod.addCSourceFile(.{ .file = b.path("src/admin.c"), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    for ([_][]const u8{ "src/access.c", "src/dashboard/logs.c", "src/dashboard/history.c", "src/dashboard/analytics.c", "src/dashboard/http.c" }) |file| {
+        mod.addCSourceFile(.{ .file = b.path(file), .flags = &.{ "-Wall", "-Wextra", "-Werror" } });
+    }
+    mod.linkSystemLibrary("libevent", .{ .use_pkg_config = .force });
     mod.linkSystemLibrary("sqlite3", .{});
     mod.linkSystemLibrary("curl", .{});
     const exe = b.addExecutable(.{ .name = "llmproxy", .root_module = mod });
@@ -43,4 +47,8 @@ pub fn build(b: *std.Build) void {
     control.addFileArg(b.path("tests/control.py"));
     control.addArtifactArg(exe);
     tests.dependOn(&control.step);
+    const dashboard = b.addSystemCommand(&.{"python3"});
+    dashboard.addFileArg(b.path("tests/dashboard.py"));
+    dashboard.addArtifactArg(exe);
+    tests.dependOn(&dashboard.step);
 }

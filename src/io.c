@@ -1,3 +1,4 @@
+#include "access.h"
 #include <curl/curl.h>
 #include <pthread.h>
 #include <errno.h>
@@ -91,6 +92,9 @@ void shutdown_listener(void) {
     curl_global_cleanup();
 }
 
+// Keep the signal pending until the supervisor has reaped every exited thread.
+static atomic_uint exited_workers;
+bool workers_pending(void) { return atomic_load(&exited_workers) != 0; }
 struct worker { pthread_t thread; atomic_bool done; };
 static void *run(void *arg);
 void *launch(void) {
@@ -101,7 +105,11 @@ void *launch(void) {
     return w;
 }
 bool finished(struct worker *w) { return atomic_load(&w->done); }
-void release(struct worker *w) { pthread_join(w->thread,NULL); free(w); }
+void release(struct worker *w) {
+    pthread_join(w->thread,NULL);
+    atomic_fetch_sub(&exited_workers, 1);
+    free(w);
+}
 void request_stop(void) { stop = 1; }
 
 // Each supervised thread owns one multi handle and a fixed set of slots.
@@ -127,6 +135,8 @@ struct stream {
     CURL *easy;
     struct curl_slist *headers;
     struct response response;
+    struct access_record log;
+    char correlation[64];
     char *body;
     size_t head_len, body_len, received, start, end;
     uint64_t deadline;
@@ -200,7 +210,39 @@ int adapter_body(struct stream *s, const char *data, size_t len) {
 extern void control_finish(void *, bool, bool, unsigned, bool);
 extern void control_usage(void *, int64_t, int64_t, double);
 void attach_ticket(struct stream *s, void *ticket) { s->ticket=ticket; }
-void charge_stream(struct stream *s,int64_t in,int64_t out,double cost) {
+// Never accept URL, header, body or caller-supplied request IDs here.
+static void label(char *dst, size_t cap, const char *src, size_t n) {
+    if (!n || n>=cap) return;
+    for (size_t i=0;i<n;i++) {
+        unsigned char ch=src[i];
+        if (ch<33 || ch>126 || ch=='"' || ch=='\\') return;
+    }
+    memcpy(dst,src,n);
+    dst[n]=0;
+}
+void access_client(struct stream *s,const char *client,size_t n) {
+    label(s->log.client,sizeof s->log.client,client,n);
+}
+void access_route(struct stream *s,const char *provider,size_t pn,const char *model,size_t mn,
+                  const char *endpoint,size_t en,bool stream) {
+    label(s->log.provider,sizeof s->log.provider,provider,pn);
+    label(s->log.model,sizeof s->log.model,model,mn);
+    label(s->log.endpoint,sizeof s->log.endpoint,endpoint,en);
+    s->log.streaming=stream;
+}
+void first_output(struct stream *s) {
+    if (!s->log.first && s->log.streaming) {
+        s->log.first_ms=now_ms()-s->log.start_ms;
+        s->log.first=true;
+    }
+}
+void charge_stream(struct stream *s,int64_t in,int64_t out,double cost,bool estimated,bool limited) {
+    s->log.measured=true;
+    s->log.input=in;
+    s->log.output=out;
+    s->log.cost=cost;
+    s->log.estimated=estimated;
+    s->log.limited=limited;
     if (s->ticket) control_usage(s->ticket,in,out,cost);
 }
 
@@ -237,6 +279,19 @@ static void detach(struct stream *s) {
 
 static void discard(struct loop *loop, unsigned i) {
     struct stream *s = loop->slots[i];
+    struct access_record *r=&s->log;
+    r->duration_ms=now_ms()-r->start_ms;
+    r->upstream=s->response.status;
+    if (!r->status && s->response.committed) r->status=r->upstream;
+    if (!r->outcome) {
+        if (s->transport_error) r->outcome=r->streaming && r->status==200 ? "interrupted" : "transport_error";
+        else if (s->phase!=DRAINING || s->start!=s->end || s->converted || s->send_end) r->outcome="cancelled";
+        else if (r->upstream>=400) r->outcome="upstream_error";
+        else if (r->status>=400) r->outcome="rejected";
+        else if (r->limited) r->outcome="limited";
+        else r->outcome="completed";
+    }
+    access_submit(r);
     detach(s);
     free(s->converted);
     atomic_fetch_sub(&connected,1);
@@ -260,7 +315,12 @@ bool reserve_chunk(struct stream *s, size_t n) {
     return false;
 }
 
+bool correlation_header(struct stream *s) {
+    return !s->correlation[0] || enqueue(s,s->correlation,strlen(s->correlation));
+}
+
 static void reject(struct stream *s, int status) {
+    s->log.status=status;
     const char *msg = status == 429 ? "429 Too Many Requests" :
                       status == 401 ? "401 Unauthorized" :
                       status == 403 ? "403 Forbidden" :
@@ -271,7 +331,7 @@ static void reject(struct stream *s, int status) {
     detach(s);
     s->phase = DRAINING;
     s->end = snprintf(s->out, OUT_SIZE,
-        "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", msg);
+        "HTTP/1.1 %s\r\n%sContent-Length: 0\r\nConnection: close\r\n\r\n", msg,s->correlation);
     s->deadline = now_ms() + IDLE_MS;
 }
 
@@ -291,8 +351,10 @@ bool replace_body(struct stream *s, const char *bytes, size_t len) {
 
 bool local_json(struct stream *s, const char *data, size_t len) {
     if (len > OUT_SIZE - 256) return false;
+    s->log.status=200;
+    strcpy(s->log.endpoint,"models");
     s->end = snprintf(s->out, OUT_SIZE,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", len);
+        "HTTP/1.1 200 OK\r\n%sContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", s->correlation,len);
     s->phase = DRAINING;
     return enqueue(s, data, len);
 }
@@ -437,6 +499,10 @@ static void completions(struct loop *loop) {
         bool ok = msg->data.result == CURLE_OK;
         s->completed=true;
         s->transport_error=!ok;
+        if (msg->data.result==CURLE_OPERATION_TIMEDOUT) s->log.outcome="timeout";
+        else if (msg->data.result==CURLE_COULDNT_CONNECT) s->log.outcome="connect_error";
+        else if (msg->data.result==CURLE_COULDNT_RESOLVE_HOST) s->log.outcome="dns_error";
+        else if (msg->data.result==CURLE_SSL_CONNECT_ERROR || msg->data.result==CURLE_PEER_FAILED_VERIFICATION) s->log.outcome="tls_error";
         if (!s->response.committed) {
             reject(s, 502);
             continue;
@@ -477,6 +543,10 @@ static void admit(struct loop *loop, int source, unsigned index, uint32_t addres
             close(fd);
             continue;
         }
+        s->log.start_ms=now_ms();
+        access_begin(&s->log);
+        if (s->log.id[0]) snprintf(s->correlation,sizeof s->correlation,
+            "X-LLMProxy-Request-ID: %s\r\n",s->log.id);
         s->fd = fd;
         s->deadline = now_ms() + IDLE_MS;
         s->loop = loop;
@@ -505,12 +575,15 @@ static void *run(void *arg) {
         for (unsigned i = loop.count; i-- > 0;) {
             struct stream *s = loop.slots[i];
             if (s->phase == RUNNING && s->admission && !s->paused && now >= s->last_activity + s->idle_ms) {
+                s->log.outcome="timeout";
                 s->completed=true; s->transport_error=true;
                 if (!s->response.committed) reject(s, 502);
                 else { detach(s); s->phase = DRAINING; }
             }
-            if (((s->phase == READING || s->end || s->converted) && now >= s->deadline) || !flush(s))
-                discard(&loop, i);
+            if ((s->phase == READING || s->end || s->converted) && now >= s->deadline) {
+                s->log.outcome="timeout";
+                discard(&loop,i);
+            } else if (!flush(s)) discard(&loop,i);
         }
         // Each loop owns a duplicate; the monitor never closes a polled fd.
         if (generation != wg_generation()) {
@@ -547,5 +620,6 @@ static void *run(void *arg) {
     while (loop.count) discard(&loop, loop.count - 1);
     if (loop.multi) curl_multi_cleanup(loop.multi);
     atomic_store(&worker->done, true);
+    atomic_fetch_add(&exited_workers, 1);
     return NULL;
 }

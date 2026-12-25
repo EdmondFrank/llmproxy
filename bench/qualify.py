@@ -1,6 +1,8 @@
 """Standalone ReleaseSafe qualification: private sockets and loopback only."""
 
 import argparse
+import socket
+import http.client
 import asyncio as aio
 import json
 from pathlib import Path
@@ -133,7 +135,54 @@ def rss(pid):
     )
 
 
-async def run(root, port, waves):
+async def dashboard_load(file, stop, access_log):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    token = secrets.token_urlsafe(36)
+
+    def query(path, headers, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        c.request("POST" if body else "GET", "/api/" + path, body, headers)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        assert r.status == 200
+        return r, json.loads(data)
+
+    with subprocess.Popen(
+        [BIN, "dashboard", "--config", file, "--port", str(port)],
+        env=dict(LLMPROXY_DASHBOARD_TOKEN=token),
+    ) as dashboard:
+        try:
+            await aio.sleep(0.2)
+            r, data = query(
+                "login",
+                {"Origin": f"http://127.0.0.1:{port}", "X-LLM-Dashboard": "login"},
+                token,
+            )
+            hdr = {
+                "X-LLM-Dashboard": data["session"],
+                "Cookie": r.getheader("Set-Cookie").split(";")[0],
+            }
+            routes = ["summary", "trends", "models", "requests"]
+            if access_log:
+                routes.append("logs")
+            n = 0
+            while not stop.is_set():
+                await aio.to_thread(
+                    query,
+                    "usage/" + routes[n % len(routes)],
+                    hdr,
+                )
+                n += 1
+                await aio.sleep(0.04)
+            print("queries", n, "dashboard MiB", rss(dashboard.pid))
+        finally:
+            dashboard.terminate()
+
+
+async def run(root, port, waves, dashboard, access_log):
     sock = str(root / "data.sock")
     db = root / "usage.sqlite"
     file = root / "config.json"
@@ -166,6 +215,7 @@ async def run(root, port, waves):
                 version=1,
                 server=dict(unix_socket=sock),
                 usage_db=str(db),
+                access_log=access_log,
                 gateway=gateway,
             )
         )
@@ -234,12 +284,39 @@ async def run(root, port, waves):
             flush=True,
         )
 
+    stop = aio.Event()
+    queries = None
     monitor = None
     try:
         for _ in range(200):
             if Path(sock).exists():
                 break
             await aio.sleep(0.01)
+        if dashboard:
+            src = root / "history"
+            src.write_text(
+                json.dumps(
+                    dict(
+                        model="old",
+                        provider="mock",
+                        id="one",
+                        input_tokens=1,
+                        output_tokens=1,
+                        total_tokens=2,
+                        estimated_cost=0,
+                        request_count=1,
+                        date="2026-01-01",
+                        timestamp="2026-01-01T00:00:00Z",
+                    )
+                )
+                + "\n"
+            )
+            subprocess.run(
+                [BIN, "usage", "import-exhub", "--config", file, "--source", src],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            queries = aio.create_task(dashboard_load(file, stop, access_log))
         print("start MiB", rss(proc.pid))
         monitor = aio.create_task(sample())
         print("case passed total hits peak rps first50 first95 end50 end95 peakMiB")
@@ -269,10 +346,29 @@ async def run(root, port, waves):
         if proc.poll() is None:
             proc.terminate()
             proc.wait(10)
+        stop.set()
+        if queries:
+            await queries
     with sqlite3.connect(db) as conn:
         stats = conn.execute(
             "select count(*),sum(estimated),sum(input),sum(output) from usage"
         ).fetchone()
+    if access_log:
+        from collections import Counter
+
+        files = list(root.glob("usage.sqlite.access.jsonl*"))
+        outcomes = Counter()
+        for f in files:
+            assert f.stat().st_size <= 4 << 20 and not f.stat().st_mode & 0o077
+            with f.open() as lines:
+                for line in lines:
+                    outcomes[json.loads(line)["outcome"]] += 1
+        print("access", len(files), dict(outcomes))
+        assert 1 <= len(files) <= 5
+        if len(files) < 5:
+            assert outcomes == Counter(
+                completed=expected, cancelled=32, interrupted=2, upstream_error=2
+            )
     print("ledger", stats, "expected rows", expected)
     return int(bool(failed or stats != (expected, 0, expected * 2, expected)))
 
@@ -282,6 +378,8 @@ async def main():
     parser.add_argument(
         "--waves", type=int, default=2, help="number of 500-stream waves"
     )
+    parser.add_argument("--dashboard", action="store_true")
+    parser.add_argument("--access-log", action="store_true")
     args = parser.parse_args()
     if args.waves < 1:
         parser.error("--waves must be positive")
@@ -289,7 +387,13 @@ async def main():
         async with await aio.start_server(
             fixture.serve, "127.0.0.1", 0, backlog=1024
         ) as server:
-            return await run(Path(root), server.sockets[0].getsockname()[1], args.waves)
+            return await run(
+                Path(root),
+                server.sockets[0].getsockname()[1],
+                args.waves,
+                args.dashboard,
+                args.access_log,
+            )
 
 
 if __name__ == "__main__":

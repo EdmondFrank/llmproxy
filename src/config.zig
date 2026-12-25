@@ -122,7 +122,7 @@ const Sections = struct {
     clients: []const Client = &.{},
     credential_pools: []const Pool = &.{},
 };
-const Document = struct { admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null, wireguard: ?struct { service_id: Str, address: Str } = null }, include: []const Str = &.{}, gateway: Sections };
+const Document = struct { admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, access_log: bool = false, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null, wireguard: ?struct { service_id: Str, address: Str } = null }, include: []const Str = &.{}, gateway: Sections };
 
 pub fn match(pattern: Str, name: Str) bool {
     if (std.mem.endsWith(u8, pattern, "*")) return std.mem.startsWith(u8, name, pattern[0 .. pattern.len - 1]);
@@ -190,6 +190,7 @@ pub const Config = struct {
     admin_socket: ?[:0]const u8 = null,
     drain_timeout_ms: u32 = 10000,
     source: Str = "",
+    access_log: bool = false,
     usage_db: ?[:0]const u8 = null,
     port: u16,
     wg_service: [:0]const u8 = "",
@@ -395,6 +396,8 @@ pub fn load(a: Alloc, io: std.Io, path: Str, bind_keys: bool) !Config {
         if (db.len < 2 or db[0] != '/' or std.mem.indexOfScalar(u8, db, 0) != null or eq(db, cfg.socket)) return error.InvalidDatabase;
         cfg.usage_db = try a.dupeSentinel(u8, db, 0);
     }
+    if (doc.access_log and cfg.usage_db == null) return error.InvalidDatabase;
+    cfg.access_log = doc.access_log;
     cfg.source = path;
     if (doc.drain_timeout_ms > 300000) return error.InvalidDrainTimeout;
     cfg.drain_timeout_ms = doc.drain_timeout_ms;

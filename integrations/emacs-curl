@@ -1,0 +1,25 @@
+#!/bin/sh
+# gptel passes a body and a response-size marker. Rebuild the entire curl
+# command, so neither user curl settings nor another URL can receive the key.
+set -eu
+export ENVLESS_ROOT="${LLMPROXY_ENVLESS_ROOT:-$HOME/.config/envless}"
+if [ "$#" = 1 ] && [ "$1" = models ]; then
+  set -- --fail --max-time 6 http://127.0.0.1:9071/v1/models
+else
+  body= marker= target=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -d\{*) body=${1#-d} ;;
+      --data-binary) shift; body=$1 ;;
+      '-w('*'%{size_header})') marker=${1#-w} ;;
+      http://127.0.0.1:9071/v1/chat/completions) target=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$target" ] && [ -n "$marker" ] && [ -n "$body" ] || exit 64
+  set -- --compressed --no-buffer --dump-header - --header 'Content-Type: application/json' \
+    --write-out "$marker" --data-binary "$body" "$target"
+fi
+exec "$HOME/.cargo/bin/envless" exec --env=llmproxy-emacs -- /usr/bin/curl -q \
+  --silent --noproxy '*' --connect-timeout 4 --variable '%LLMPROXY_EMACS_TOKEN' \
+  --expand-header 'Authorization: Bearer {{LLMPROXY_EMACS_TOKEN}}' "$@"

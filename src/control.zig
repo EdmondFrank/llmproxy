@@ -10,6 +10,7 @@ extern fn control_unlock() void;
 extern fn attach_ticket(ctx: *anyopaque, t: *Ticket) void;
 extern fn cache_now() u64;
 extern fn wall_clock() i64;
+extern fn access_dropped() u64;
 extern fn busy_count(i: usize) c_uint;
 
 const Health = struct {
@@ -278,6 +279,7 @@ pub fn report(a: std.mem.Allocator, config: cfg.Config, metrics: bool, draining:
     defer control_unlock();
     const now = cache_now();
     if (metrics) {
+        try buf.print(a, "llmproxy_access_log_dropped_total {d}\n", .{access_dropped()});
         try buf.print(a, "llmproxy_draining {d}\n", .{@intFromBool(draining)});
         try buf.print(a, "llmproxy_generation {d}\nllmproxy_reload_failures_total {d}\nllmproxy_rejected_total {d}\nllmproxy_completed_total {d}\nllmproxy_tokens_total {d}\nllmproxy_cost_usd_total {d}\n", .{ generation, failed_reload, rejected, usage_count, usage_tokens, usage_cost });
         for (config.data.providers, 0..) |provider, i| {

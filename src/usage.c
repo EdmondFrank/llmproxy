@@ -53,7 +53,7 @@ static void *run_writer(void *unused) {
 }
 
 // A regular file in an owner-only directory. Protect the SQLite side files too.
-static bool private_path(const char *path) {
+bool private_path(const char *path) {
     char *copy=strdup(path);
     if (!copy) return false;
     struct stat st;
@@ -66,7 +66,7 @@ static bool private_path(const char *path) {
     return S_ISREG(st.st_mode) && st.st_uid==geteuid() && !(st.st_mode&077);
 }
 
-static bool canonical_path(const char *path, char *resolved) {
+bool canonical_path(const char *path, char *resolved) {
     // Darwin's /tmp is a symlink. Resolve the verified private directory while
     // retaining NOFOLLOW on the database file itself.
     char *parent=strdup(path);

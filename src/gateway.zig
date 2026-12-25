@@ -13,6 +13,8 @@ const Value = std.json.Value;
 const eq = config.eq;
 const ieq = std.ascii.eqlIgnoreCase;
 pub var snapshot: ?config.Config = null;
+extern fn access_client(ctx: *anyopaque, client: [*]const u8, len: usize) void;
+extern fn access_route(ctx: *anyopaque, provider: [*]const u8, pn: usize, model: [*]const u8, mn: usize, endpoint: [*]const u8, en: usize, stream: bool) void;
 extern fn configure_upstream(ctx: *anyopaque, provider: usize, limit: u32, connect_ms: u32, timeout_ms: u32, idle_ms: u32, proxy: ?[*:0]const u8) bool;
 fn geminiName(name: Str) bool {
     if (name.len == 0 or name.len > 256 or name[0] == '.') return false;
@@ -107,6 +109,7 @@ fn addModel(a: Alloc, list: *Value, model: Str) !void {
 pub fn prepare(a: Alloc, ctx: *anyopaque, head: std.http.Server.Request.Head, buf: Str, len: usize, submit: bool) !isize {
     const cfg = snapshot.?;
     const client = try authenticate(cfg, buf);
+    if (cfg.access_log) access_client(ctx, client.name.ptr, client.name.len);
     if (head.method == .GET and eq(head.target, "/v1/models") and len == 0) {
         if (submit) try catalog(a, ctx, cfg, client);
         return 0;
@@ -134,6 +137,15 @@ pub fn prepare(a: Alloc, ctx: *anyopaque, head: std.http.Server.Request.Head, bu
     if (requested != .string) return error.InvalidModel;
     const tokens: u32 = @intCast((len + 3) / 4);
     var decision = try control.select(cfg, client, requested.string, endpoint, tokens);
+    if (cfg.access_log) {
+        // A wildcard may match arbitrary user input. Log only configured labels.
+        const model = for (decision.provider.models) |name| {
+            if (eq(name, decision.model.base)) break name;
+        } else "";
+        const ep = @tagName(endpoint);
+        const stream = wire.f(body, "stream");
+        access_route(ctx, decision.provider.name.ptr, decision.provider.name.len, model.ptr, model.len, ep.ptr, ep.len, gemini_stream or (stream == .bool and stream.bool));
+    }
     if (decision.model.modifiers != null and endpoint != .chat) return error.UnsupportedProtocol;
     var headers: [16][*:0]const u8 = undefined;
     headers[0] = "Expect:";

@@ -1,0 +1,292 @@
+:root {
+  color-scheme: light;
+  --bg: #f3f5f7;
+  --panel: #fff;
+  --fg: #192439;
+  --muted: #576678;
+  --line: #dae1e8;
+  --in: #007f70;
+  --out: #8062df;
+  --wash: #e4f3ef;
+}
+html.dark {
+  color-scheme: dark;
+  --bg: #0d131c;
+  --panel: #161f2a;
+  --fg: #edf3fb;
+  --muted: #9baebf;
+  --line: #2c3947;
+  --in: #43d6b3;
+  --out: #a995ff;
+  --wash: #193a39;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  margin: 0;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+header,
+.top,
+nav,
+#filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+header {
+  padding: 12px 5%;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+strong {
+  font-size: 19px;
+  letter-spacing: -0.6px;
+  color: var(--fg);
+}
+b,
+small,
+.in {
+  color: var(--in);
+}
+b {
+  font-size: 30px;
+  vertical-align: middle;
+}
+small {
+  font-weight: 700;
+  letter-spacing: 1.6px;
+}
+.out {
+  color: var(--out);
+}
+.grow {
+  flex: 1;
+}
+main {
+  width: min(94%, 1440px);
+  margin: 32px auto;
+}
+h1,
+h2,
+p {
+  margin: 6px 0 12px;
+}
+h1 {
+  font-size: 32px;
+  letter-spacing: -1.3px;
+}
+h2 {
+  font-size: 17px;
+  letter-spacing: -0.35px;
+}
+input,
+button,
+select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--fg);
+  padding: 9px 12px;
+  font: inherit;
+  max-width: 100%;
+}
+button,
+select {
+  cursor: pointer;
+}
+button:hover,
+select:hover,
+input:focus {
+  border-color: var(--in);
+}
+button:disabled {
+  opacity: 0.45;
+}
+label {
+  font-size: 13px;
+  font-weight: 500;
+}
+label input,
+label select {
+  display: block;
+  margin-top: 5px;
+  width: 100%;
+}
+#filters {
+  align-items: flex-end;
+  gap: 9px;
+  margin: 16px 0;
+}
+#filters label {
+  flex: 1 1 125px;
+  min-width: 0;
+}
+#login,
+article,
+.card {
+  padding: 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+#login {
+  margin: 12vh auto;
+  width: min(92%, 415px);
+  padding: 36px;
+}
+#login button {
+  margin-top: 16px;
+  width: 100%;
+}
+.primary,
+nav button.active {
+  background: var(--wash);
+  color: var(--in);
+  font-weight: 650;
+}
+#error,
+#loginerror {
+  color: #db5656;
+}
+#cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.card strong {
+  display: block;
+  font-size: clamp(19px, 2vw, 32px);
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.card span,
+p,
+footer,
+#updated,
+label {
+  color: var(--muted);
+}
+.card span {
+  font-size: 12px;
+}
+nav {
+  margin: 22px 0 14px;
+  gap: 5px;
+}
+nav button {
+  border: 0;
+  background: transparent;
+}
+#overview {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.wide {
+  grid-column: 1/-1;
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: 262px;
+}
+#chart,
+#heat {
+  position: relative;
+}
+#heat canvas {
+  height: 122px;
+}
+.tip {
+  position: absolute;
+  background: var(--fg);
+  color: var(--panel);
+  pointer-events: none;
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12px;
+  top: 0;
+  right: 0;
+}
+progress {
+  accent-color: var(--in);
+  width: 100%;
+  height: 10px;
+}
+#ranking div {
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+#ranking span {
+  float: right;
+  color: var(--muted);
+}
+.scroll {
+  overflow: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  white-space: nowrap;
+  text-align: right;
+}
+th,
+td {
+  padding: 11px;
+  border-bottom: 1px solid var(--line);
+}
+th:first-child,
+td:first-child {
+  text-align: left;
+}
+th {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+tbody tr:hover {
+  background: var(--wash);
+}
+footer {
+  font-size: 12px;
+  margin: 22px 0;
+}
+#pages {
+  margin-top: 15px;
+  justify-content: flex-end;
+}
+@media (max-width: 850px) {
+  #cards {
+    grid-template-columns: 1fr 1fr;
+  }
+  #overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .card {
+    padding: 12px;
+  }
+  nav button {
+    padding: 7px;
+  }
+  header > span {
+    display: none;
+  }
+  main {
+    margin-top: 18px;
+  }
+  #filters label {
+    flex-basis: 40%;
+  }
+}
