@@ -41,7 +41,7 @@ fn authenticate(cfg: config.Config, head: Str) !config.Client {
                 token = value[7..];
             } else token = value;
         }
-        if (ieq(key, "content-encoding") or ieq(key, "transfer-encoding")) return error.MalformedRequest;
+        if (ieq(key, "content-encoding") or ieq(key, "transfer-encoding")) return error.InvalidEncoding;
     }
     return cfg.authenticate(token orelse return error.Unauthorized);
 }

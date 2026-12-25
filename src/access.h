@@ -11,7 +11,7 @@
 // Only fixed labels and configuration-owned identities cross the writer boundary.
 struct access_record {
     char id[33];
-    char client[257], provider[257], model[257], endpoint[16];
+    char client[257], provider[257], model[257], endpoint[16], reason[48];
     uint64_t start_ms, first_ms, duration_ms;
     int64_t ts, input, output;
     double cost;

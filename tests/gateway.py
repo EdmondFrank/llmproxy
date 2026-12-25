@@ -98,6 +98,37 @@ def call(body=None, endpoint="/v1/chat/completions", auth=True, status=200, extr
         return json.loads(data) if data else None
 
 
+def expect_call(expect, version=b"HTTP/1.1"):
+    body = json.dumps({"model": "fast"}).encode()
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(4)
+    s.connect(str(path))
+    head = (
+        b"POST /v1/chat/completions " + version + b"\r\n"
+        b"Host: local\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Authorization: Bearer " + ENV["CLIENT"].encode() + b"\r\n"
+    )
+    if expect is not None:
+        head += b"Expect: " + expect + b"\r\n"
+    head += b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+    if version == b"HTTP/1.1":
+        s.sendall(head)
+        data = s.recv(1024)
+        if data.startswith(b"HTTP/1.1 100 Continue"):
+            s.sendall(body)
+    else:
+        s.sendall(head + body)
+        data = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    s.close()
+    return data
+
+
 class Gateway(unittest.TestCase):
     def test_configuration(self):
         invoke("config", "validate", config=ROOT / "config/example.json")
@@ -147,6 +178,16 @@ class Gateway(unittest.TestCase):
             self.assertEqual(d["credential"], expected)
         self.assertEqual(call({"model": "fast"})[1], "FIRST")
         self.assertEqual(call({"model": "fast", "content": "a" * 500})[1], "SECOND")
+
+    def test_expect_continue(self):
+        data = expect_call(b"100-continue")
+        self.assertTrue(data.startswith(b"HTTP/1.1 100 Continue\r\n\r\n"), data[:80])
+        self.assertIn(b"HTTP/1.1 200 Upstream", data)
+        self.assertIn(b'"qwen3"', data)
+        data = expect_call(b"100-continue", b"HTTP/1.0")
+        self.assertTrue(data.startswith(b"HTTP/1.1 200 Upstream"), data[:80])
+        data = expect_call(b"other")
+        self.assertTrue(data.startswith(b"HTTP/1.1 417 Expectation Failed"), data[:80])
 
     def test_identity(self):
         call({"model": "fast"}, auth=False, status=401)
@@ -218,6 +259,7 @@ with (
     threading.Thread(target=server.serve_forever, daemon=True).start()
     path = Path(tmp) / "gateway.sock"
     file = Path(tmp) / "config.json"
+    db = Path(tmp) / "usage.sqlite"
     origin = "http://127.0.0.1:" + str(server.server_port)
     credentials = [
         dict(name="a", secret="env:FIRST"),
@@ -227,6 +269,8 @@ with (
         json.dumps(
             dict(
                 version=1,
+                usage_db=str(db),
+                access_log=True,
                 server=dict(unix_socket=str(path)),
                 gateway=dict(
                     providers=[
@@ -307,4 +351,15 @@ with (
             raise AssertionError("secret in logs")
         server.shutdown()
     assert proc.returncode == 0 and not path.exists()
+    logs = [
+        json.loads(line)
+        for line in Path(str(db) + ".access.jsonl").read_text().splitlines()
+    ]
+    rejected = {(r["status"], r["reason"]) for r in logs if r["outcome"] == "rejected"}
+    assert (401, "unauthorized") in rejected
+    assert (403, "forbidden") in rejected
+    assert (404, "no_route") in rejected
+    assert (413, "payload_too_large") in rejected
+    assert (417, "unsupported_expectation") in rejected
+    assert all(r["reason"] is None for r in logs if r["outcome"] == "completed")
     sys.exit(not result.wasSuccessful())

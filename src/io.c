@@ -147,7 +147,7 @@ struct stream {
     bool paused;
     void *reasoning, *exchange, *ticket;
     bool dispatched, completed, transport_error;
-    bool converting, send_end;
+    bool converting, send_end, expect_continue;
     char *converted;
     size_t converted_len, converted_pos;
     atomic_uint *admission;
@@ -223,6 +223,10 @@ static void label(char *dst, size_t cap, const char *src, size_t n) {
     }
     memcpy(dst,src,n);
     dst[n]=0;
+}
+void expect_continue(struct stream *s) { s->expect_continue=true; }
+void reject_reason(struct stream *s,const char *reason,size_t n) {
+    label(s->log.reason,sizeof s->log.reason,reason,n);
 }
 void access_client(struct stream *s,const char *client,size_t n) {
     label(s->log.client,sizeof s->log.client,client,n);
@@ -323,13 +327,15 @@ bool correlation_header(struct stream *s) {
     return !s->correlation[0] || enqueue(s,s->correlation,strlen(s->correlation));
 }
 
-static void reject(struct stream *s, int status) {
+static void reject(struct stream *s, int status, const char *reason) {
     s->log.status=status;
+    if (reason) label(s->log.reason, sizeof s->log.reason, reason, strlen(reason));
     const char *msg = status == 429 ? "429 Too Many Requests" :
                       status == 401 ? "401 Unauthorized" :
                       status == 403 ? "403 Forbidden" :
                       status == 404 ? "404 Not Found" :
                       status == 413 ? "413 Payload Too Large" :
+                      status == 417 ? "417 Expectation Failed" :
                       status == 503 ? "503 Service Unavailable" :
                       status == 502 ? "502 Bad Gateway" : "400 Bad Request";
     detach(s);
@@ -441,27 +447,32 @@ static bool receive_request(struct stream *s) {
         while (offset + 4 <= used && memcmp(s->head + offset, "\r\n\r\n", 4)) offset++;
         if (offset + 4 > used) {
             s->head_len = used;
-            if (used == HEAD_SIZE) reject(s, 413);
+            if (used == HEAD_SIZE) reject(s, 413, "head_too_large");
             return true;
         }
         s->head_len = offset + 4;
         ptrdiff_t len = prepare(s, origin, s->head, s->head_len, false);
-        if (len < 0) { reject(s, (int)-len); return true; }
+        if (len < 0) { reject(s, (int)-len, NULL); return true; }
         s->received = used - s->head_len;
-        if (s->received > (size_t)len) { reject(s, 400); return true; }
-        if ((size_t)len > BODY_BUDGET - s->loop->reserved || !(s->body = malloc(len + 1))) {
-            reject(s, 503);
-            return true;
-        }
+        if (s->received > (size_t)len) { reject(s, 400, "invalid_length"); return true; }
+        if ((size_t)len > BODY_BUDGET - s->loop->reserved) { reject(s, 503, "body_budget"); return true; }
+        if (!(s->body = malloc(len + 1))) { reject(s, 503, "out_of_memory"); return true; }
         s->body_len = len;
         s->loop->reserved += len;
         memcpy(s->body, s->head + s->head_len, s->received);
+        if (s->expect_continue) {
+            s->expect_continue = false;
+            if (s->received < s->body_len && !enqueue(s, "HTTP/1.1 100 Continue\r\n\r\n", 25)) {
+                reject(s, 503, "out_of_memory");
+                return true;
+            }
+        }
     } else {
         s->received += n;
     }
     if (s->received == s->body_len) {
         ptrdiff_t rc = prepare(s, origin, s->head, s->head_len, true);
-        if (rc < 0) reject(s, (int)-rc);
+        if (rc < 0) reject(s, (int)-rc, NULL);
     }
     return true;
 }
@@ -511,7 +522,7 @@ static void completions(struct loop *loop) {
         else if (msg->data.result==CURLE_COULDNT_RESOLVE_HOST) s->log.outcome="dns_error";
         else if (msg->data.result==CURLE_SSL_CONNECT_ERROR || msg->data.result==CURLE_PEER_FAILED_VERIFICATION) s->log.outcome="tls_error";
         if (!s->response.committed) {
-            reject(s, 502);
+            reject(s, 502, s->log.outcome ? s->log.outcome : "upstream");
             continue;
         }
         if (s->exchange) {
@@ -584,7 +595,7 @@ static void *run(void *arg) {
             if (s->phase == RUNNING && s->admission && !s->paused && now >= s->last_activity + s->idle_ms) {
                 s->log.outcome="timeout";
                 s->completed=true; s->transport_error=true;
-                if (!s->response.committed) reject(s, 502);
+                if (!s->response.committed) reject(s, 502, "timeout");
                 else { detach(s); s->phase = DRAINING; }
             }
             if ((s->phase == READING || s->end || s->converted) && now >= s->deadline) {

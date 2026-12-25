@@ -17,12 +17,12 @@ static const char *param(struct evkeyvalq *params,const char *name) {
 
 // Project only known fields. Never forward a raw file or a malformed line.
 static const char query[] =
-    "SELECT json_object('ts',ts,'outcome',outcome,'status',status,'client',client,"
+    "SELECT json_object('ts',ts,'outcome',outcome,'reason',reason,'status',status,'client',client,"
     "'provider',provider,'model',model,'endpoint',endpoint,'stream',stream,"
     "'ttft_ms',ttft_ms,'duration_ms',duration_ms,'input',input,'output',output,"
     "'estimated',estimated,'cost_usd',cost_usd,'upstream_status',upstream_status,"
     "'request_id',request_id) FROM (SELECT "
-    "?1->>'ts' ts,?1->>'outcome' outcome,?1->>'status' status,?1->>'client' client,"
+    "?1->>'ts' ts,?1->>'outcome' outcome,?1->>'reason' reason,?1->>'status' status,?1->>'client' client,"
     "?1->>'provider' provider,?1->>'model' model,?1->>'endpoint' endpoint,"
     "?1->>'stream' stream,?1->>'ttft_ms' ttft_ms,?1->>'duration_ms' duration_ms,"
     "?1->>'input' input,?1->>'output' output,?1->>'estimated' estimated,"

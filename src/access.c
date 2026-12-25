@@ -55,7 +55,8 @@ static bool rotate(void) {
 }
 
 static bool append(const struct access_record *r) {
-    char line[ACCESS_LINE], cost[48]="null", first[32]="null", input[32]="null", output[32]="null";
+    char line[ACCESS_LINE], cost[48]="null", first[32]="null", input[32]="null", output[32]="null", reason[64]="null";
+    if (r->reason[0]) snprintf(reason,sizeof reason,"\"%s\"",r->reason);
     if (r->first) snprintf(first,sizeof first,"%llu",(unsigned long long)r->first_ms);
     if (r->measured) {
         snprintf(input,sizeof input,"%lld",(long long)r->input);
@@ -65,10 +66,10 @@ static bool append(const struct access_record *r) {
     int n=snprintf(line,sizeof line,
         "{\"ts\":%lld,\"request_id\":\"%s\",\"client\":\"%s\",\"provider\":\"%s\","
         "\"model\":\"%s\",\"endpoint\":\"%s\",\"status\":%u,\"upstream_status\":%u,"
-        "\"outcome\":\"%s\",\"stream\":%s,\"ttft_ms\":%s,\"duration_ms\":%llu,"
+        "\"outcome\":\"%s\",\"reason\":%s,\"stream\":%s,\"ttft_ms\":%s,\"duration_ms\":%llu,"
         "\"input\":%s,\"output\":%s,\"estimated\":%s,\"cost_usd\":%s}\n",
         (long long)r->ts,r->id,r->client,r->provider,r->model,r->endpoint,
-        r->status,r->upstream,r->outcome,r->streaming?"true":"false",first,
+        r->status,r->upstream,r->outcome,reason,r->streaming?"true":"false",first,
         (unsigned long long)r->duration_ms,input,output,
         !r->measured?"null":r->estimated?"true":"false",cost);
     if (n<=0 || (size_t)n>=sizeof line) return false;
