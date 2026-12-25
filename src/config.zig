@@ -15,6 +15,7 @@ pub const Transport = struct {
     request_timeout_ms: u32 = 600000,
     idle_timeout_ms: u32 = 120000,
     proxy: ?Str = null,
+    allow_insecure_http: bool = false,
     fn validate(self: Transport) !void {
         if (self.max_connections == 0 or self.max_connections > 768 or self.connect_timeout_ms == 0 or self.request_timeout_ms == 0 or self.idle_timeout_ms == 0 or self.request_timeout_ms > 86400000 or self.connect_timeout_ms > 86400000 or self.idle_timeout_ms > 86400000) return error.InvalidTransport;
         if (self.proxy) |url| {
@@ -152,10 +153,11 @@ fn unique(entries: anytype) !void {
         for (entries[0..i]) |prev| if (eq(item.name, prev.name)) return error.DuplicateName;
     }
 }
-fn checkUrl(url: Str) !void {
+fn checkUrl(url: Str, allow_insecure_http: bool) !void {
     const local = std.mem.startsWith(u8, url, "http://127.0.0.1:");
-    if (!local and !std.mem.startsWith(u8, url, "https://")) return error.InsecureOrigin;
-    const rest = url[if (local) @as(usize, 7) else 8..];
+    const http = std.mem.startsWith(u8, url, "http://");
+    if (!local and !std.mem.startsWith(u8, url, "https://") and !(http and allow_insecure_http)) return error.InsecureOrigin;
+    const rest = url[if (http) @as(usize, 7) else 8..];
     const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return error.InvalidBaseUrl;
     const host = rest[0..slash];
     if (host.len == 0 or host[0] == ':' or url.len > 1024 or url[url.len - 1] == '/') return error.InvalidBaseUrl;
@@ -261,7 +263,7 @@ pub const Config = struct {
         }
         for (g.providers) |p| {
             if (p.breaker.failures == 0 or p.breaker.cooldown_ms == 0) return error.InvalidBreaker;
-            try checkUrl(p.base_url);
+            try checkUrl(p.base_url, p.transport.allow_insecure_http);
             try p.transport.validate();
             if (p.pricing) |price| for ([_]f64{ price.input_per_million, price.output_per_million }) |rate| {
                 if (!std.math.isFinite(rate) or rate < 0 or rate > 1e9) return error.InvalidPrice;

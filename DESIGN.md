@@ -109,6 +109,12 @@ or embedded credentials. Ambient proxy variables are ignored. HTTPS explicitly e
 and hostname verification; `LLMPROXY_CA_BUNDLE` (absolute PEM path) optionally
 supplies a private CA trust bundle. A proxy failure never switches to a direct connection.
 Use trusted proxies only and avoid proxying plaintext loopback requests.
+By default provider `base_url` must be HTTPS or explicit `127.0.0.1` HTTP.
+Setting `transport.allow_insecure_http` to `true` (default `false`) also allows
+cleartext `http://` base URLs to non-loopback hosts. This sends prompts and
+provider credentials unencrypted on the wire: use it only across an authenticated
+encrypted overlay (such as WireGuard or Tailscale), and omit `proxy` for direct
+routes to that host. Non-loopback HTTP providers still require a credential pool.
 
 ## Policy and redaction
 

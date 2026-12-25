@@ -139,6 +139,36 @@ class Gateway(unittest.TestCase):
         invoke("models", "list")
         invoke("config", "check", env={**ENV, "CLIENT": ENV["FIRST"]}, valid=False)
 
+    def test_allow_insecure_http(self):
+        doc = json.loads(file.read_text())
+        bad = file.with_name("insecure.json")
+        for url, allow, pool, valid in [
+            ("http://192.0.2.10:8317/v1", None, True, False),
+            ("http://192.0.2.10:8317/v1", False, True, False),
+            ("http://192.0.2.10:8317/v1", True, True, True),
+            ("http://[2001:db8::10]:8317/v1", True, True, False),
+            ("http://192.0.2.10:8317/v1", True, False, False),
+            ("http://127.0.0.1:8317/v1", None, False, True),
+            ("http://127.0.0.1:8317/v1", True, False, True),
+            ("http://192.0.2.10:8317/", True, True, False),
+            ("http://user:pass@192.0.2.10:8317/v1", True, True, False),
+            ("ftp://192.0.2.10:8317/v1", True, True, False),
+        ]:
+            doc2 = json.loads(json.dumps(doc))
+            p = doc2["gateway"]["providers"][0]
+            p["base_url"] = url
+            if allow is None:
+                p.get("transport", {}).pop("allow_insecure_http", None)
+            else:
+                p.setdefault("transport", {})["allow_insecure_http"] = allow
+            if pool:
+                p["pool"] = "cost"
+            else:
+                p.pop("pool", None)
+            bad.write_text(json.dumps(doc2))
+            invoke("config", "validate", config=bad, valid=valid)
+            invoke("config", "check", config=bad, env=ENV, valid=valid)
+
     def test_reject_invalid(self):
         bad = file.with_name("bad.json")
         for before, after in [
