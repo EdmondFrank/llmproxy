@@ -427,5 +427,97 @@ class TlsGatewayTests(unittest.TestCase):
         self.assertNotEqual(upstream_key2, client_token2)
 
 
+class AiderDeskExtensionTests(unittest.TestCase):
+    """Offline regression tests for the AiderDesk extension gateway adapter."""
+
+    def setUp(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is required to import the TypeScript extension")
+        self.node = node
+        self.node_args = []
+        for flag in ("--experimental-strip-types",):
+            probe = subprocess.run(
+                [node, flag, "-e", ""], capture_output=True, timeout=20
+            )
+            if probe.returncode == 0:
+                self.node_args = [flag]
+                break
+        else:
+            probe = subprocess.run([node, "-e", ""], capture_output=True, timeout=20)
+            if probe.returncode != 0:
+                self.skipTest("node cannot execute the extension test harness")
+
+    def test_skips_interim_100_continue_header(self):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        os.chmod(root, 0o700)
+        envless = root / "fake-envless"
+        envless.write_text(
+            "#!/bin/sh\n"
+            'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n'
+            '[ "$#" -gt 0 ] || exit 64\n'
+            "shift\n"
+            'export LLMPROXY_AIDERDESK_TOKEN="synthetic-aiderdesk-token"\n'
+            'exec "$@"\n'
+        )
+        envless.chmod(0o700)
+        pkg = root / "node_modules" / "@ai-sdk" / "openai-compatible"
+        pkg.mkdir(parents=True)
+        (pkg / "index.js").write_text(
+            "module.exports.createOpenAICompatible = (options) => (modelId) => ({\n"
+            "  doGenerate: async () => {\n"
+            "    const messages = [{role: 'user', content: 'x'.repeat(1100000)}];\n"
+            "    const res = await options.fetch(options.baseURL + "
+            "'/chat/completions', {\n"
+            "      method: 'POST',\n"
+            "      body: JSON.stringify({model: modelId, messages}),\n"
+            "    });\n"
+            "    return { status: res.status, text: await res.text() };\n"
+            "  },\n"
+            "});\n"
+        )
+        (root / "package.json").write_text('{"name":"fake-aiderdesk","private":true}')
+        harness = root / "harness.mjs"
+        harness.write_text(
+            "const mod = await import(process.env.LLMPROXY_EXTENSION_URL);\n"
+            "const providers = new mod.default().getProviders();\n"
+            "const chat = providers.find((p) => p.id === 'llmproxy');\n"
+            "const model = chat.strategy.createLlm({id: 'llmproxy'}, "
+            "{id: 'test-model'});\n"
+            "const result = await model.doGenerate({});\n"
+            "if (result.status !== 200) throw new Error('status ' + result.status);\n"
+            "console.log(result.text);\n"
+        )
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RecordingHandler)
+        server.requests = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"),
+            "LLMPROXY_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
+            "LLMPROXY_ENVLESS_BIN": str(envless),
+            "LLMPROXY_AIDERDESK_PACKAGE_JSON": str(root / "package.json"),
+            "LLMPROXY_EXTENSION_URL": (
+                ROOT / "integrations" / "aiderdesk.ts"
+            ).as_uri(),
+        }
+        p = subprocess.run(
+            [self.node, *self.node_args, str(harness)],
+            env=env,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr.decode(errors="replace"))
+        self.assertEqual(len(server.requests), 1)
+        headers, body = server.requests[0][1], server.requests[0][2]
+        self.assertEqual(headers.get("expect"), "100-continue")
+        self.assertGreater(len(body), 1048576)
+        self.assertIn(b"chatcmpl-local", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

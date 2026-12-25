@@ -108,15 +108,27 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
   try {
     let head = Buffer.alloc(0);
     let end = -1;
-    while (end < 0 && head.length < 16384) {
-      const chunk = await chunks.next();
-      if (chunk.done) break;
-      head = Buffer.concat([head, chunk.value]);
-      end = head.indexOf('\r\n\r\n');
+    let headers = '';
+    let status = 0;
+    for (let interim = 0; ; ) {
+      while (end < 0 && head.length < 16384) {
+        const chunk = await chunks.next();
+        if (chunk.done) break;
+        head = Buffer.concat([head, chunk.value]);
+        end = head.indexOf('\r\n\r\n');
+      }
+      if (end < 0 || end > 16384) throw new Error('llmproxy unavailable');
+      headers = head.subarray(0, end).toString('latin1');
+      status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(headers)?.[1]);
+      // Gateways that answer Expect: 100-continue make curl dump the interim
+      // 1xx head before the real one; skip it instead of rejecting it.
+      if (status >= 100 && status < 200 && interim++ < 4) {
+        head = head.subarray(end + 4);
+        end = -1;
+        continue;
+      }
+      break;
     }
-    if (end < 0 || end > 16384) throw new Error('llmproxy unavailable');
-    const headers = head.subarray(0, end).toString('latin1');
-    const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(headers)?.[1]);
     if (!status || status < 200 || status >= 600 || (status >= 300 && status < 400)) throw new Error('Invalid llmproxy response');
     const type = /^content-type:\s*([^\r\n]+)/im.exec(headers)?.[1] ?? 'application/json';
     async function* bytes() {
