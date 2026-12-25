@@ -1,4 +1,5 @@
-// Runs only in `llmproxy dashboard`, separate from inference and the SQLite writer.
+// One event loop, either standalone or on a dedicated gateway thread.
+#include <pthread.h>
 #include "db.h"
 #include <event2/event.h>
 #include <event2/http.h>
@@ -12,11 +13,8 @@
 #include <fcntl.h>
 #include <errno.h>
 
-extern void wg_refresh(const char *,uint32_t,uint16_t);
-extern unsigned wg_generation(void);
-extern int wg_snapshot(unsigned *,unsigned *,uint32_t *);
+extern int wg_dashboard(const char *,uint32_t,uint16_t,unsigned *);
 extern bool wg_peer(int,unsigned,uint32_t);
-extern void wg_close(void);
 extern int analytics(const char *,const char *,struct evkeyvalq *,struct evbuffer *,bool);
 struct session { char id[65],csrf[65]; time_t expires; int fd_scope; };
 static struct session sessions[64];
@@ -28,19 +26,21 @@ static uint32_t address;
 static uint16_t port;
 static struct evhttp *http;
 static struct evhttp_bound_socket *tunnel;
-static unsigned generation,index_wg;
+static unsigned index_wg;
+static struct event *timer;
 static char loop_host[40],vpn_host[40];
 static void refresh(evutil_socket_t fd,short flags,void *arg) {
     (void)fd;(void)flags;(void)arg;
-    wg_refresh(service,address,port);
-    if(generation==wg_generation())return;
+    unsigned index=index_wg;
+    int listener=wg_dashboard(service,address,port,&index);
+    if(index==index_wg)return;
     if(tunnel)evhttp_del_accept_socket(http,tunnel);
     tunnel=NULL;
-    uint32_t ip;
-    int listener=wg_snapshot(&generation,&index_wg,&ip);
+    index_wg=0;
     if(listener>=0){
         tunnel=evhttp_accept_socket_with_handle(http,listener);
-        if(!tunnel){close(listener);generation--;}
+        if(tunnel)index_wg=index;
+        else close(listener);
     }
 }
 static bool same(const char *a,const char *b,size_t n) {
@@ -160,19 +160,43 @@ done:
     evhttp_add_header(headers,"Connection","close");
     evhttp_send_reply(req,code,NULL,out);evbuffer_free(out);
 }
-bool dashboard_serve(const char *path,bool logs,const char *sock,uint16_t listen_port,const char *uuid,uint32_t ip,const char *page,const char *style,const char *script) {
+static pthread_t worker;
+static int wake[2];
+static struct event *stop_event;
+static struct event_base *base;
+
+// EOF wakes the loop without calling libevent from a second thread.
+static void stop_loop(evutil_socket_t fd,short flags,void *arg) {
+    (void)fd;(void)flags;
+    event_base_loopbreak(arg);
+}
+static void *dispatch(void *arg) {
+    if(event_base_dispatch(arg)!=0)fputs("llmproxy: dashboard loop exited unexpectedly\n",stderr);
+    return NULL;
+}
+void dashboard_stop(void) {
+    close(wake[1]);
+    pthread_join(worker,NULL);
+    event_free(stop_event);
+    close(wake[0]);
+    if(timer)event_free(timer);
+    evhttp_free(http);
+    event_base_free(base);
+}
+
+bool dashboard_serve(const char *path,bool logs,const char *sock,uint16_t listen_port,const char *uuid,uint32_t ip,const char *page,const char *style,const char *script,bool embedded) {
     logs_enabled=logs;db=path;admin=sock;html=page;css=style;js=script;address=ip;service=uuid;port=listen_port;
     secret=getenv("LLMPROXY_DASHBOARD_TOKEN");
     if(!secret || strlen(secret)<32 || strlen(secret)>256)return false;
-    signal(SIGPIPE,SIG_IGN);
-    struct event_base *base=event_base_new();if(!base)return false;
+    if(!embedded)signal(SIGPIPE,SIG_IGN);
+    base=event_base_new();if(!base)return false;
     http=evhttp_new(base);if(!http){event_base_free(base);return false;}
     evhttp_set_max_headers_size(http,8192);evhttp_set_max_body_size(http,1024);evhttp_set_timeout(http,10);
     evhttp_set_allowed_methods(http,EVHTTP_REQ_GET|EVHTTP_REQ_POST);
     evhttp_set_gencb(http,handle,NULL);
     snprintf(loop_host,sizeof loop_host,"127.0.0.1:%u",port);
     snprintf(vpn_host,sizeof vpn_host,"%u.%u.%u.%u:%u",ip>>24,(ip>>16)&255,(ip>>8)&255,ip&255,port);
-    bool ok=false;struct event *timer=NULL;
+    bool ok=false;
     if(evhttp_bind_socket(http,"127.0.0.1",port))goto done;
     if(ip){
         struct timeval interval={.tv_sec=2};
@@ -180,8 +204,17 @@ bool dashboard_serve(const char *path,bool logs,const char *sock,uint16_t listen
         if(!timer || event_add(timer,&interval))goto done;
         refresh(-1,0,NULL);
     }
+    if(embedded){
+        if(pipe(wake))goto done;
+        stop_event=event_new(base,wake[0],EV_READ,stop_loop,base);
+        if(stop_event && !event_add(stop_event,NULL) && !pthread_create(&worker,NULL,dispatch,base))return true;
+        if(stop_event)event_free(stop_event);
+        close(wake[0]);close(wake[1]);
+        goto done;
+    }
     ok=event_base_dispatch(base)==0;
 done:
     if(timer)event_free(timer);
-    evhttp_free(http);wg_close();event_base_free(base);return ok;
+    evhttp_free(http);
+    event_base_free(base);return ok;
 }

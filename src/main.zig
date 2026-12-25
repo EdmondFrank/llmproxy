@@ -63,6 +63,10 @@ pub fn main(init: std.process.Init) !void {
     defer wg_close();
     try admin.init();
     defer admin.deinit();
+    const dashboard = @import("dashboard.zig");
+    const embedded = action == .serve and action.serve.dashboard_port != null;
+    if (embedded) try dashboard.startEmbedded(action.serve);
+    defer if (embedded) dashboard.dashboard_stop();
     defer @import("reasoning.zig").deinit();
     const node = try otp.Node.init(init.gpa, init.io, "llmproxy@127.0.0.1:0", .{});
     defer node.deinit();

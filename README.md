@@ -10,7 +10,7 @@ llmproxy runs on loopback or a private tunnel by default. It is designed for a w
 - **Routing and credentials:** Model aliases and variant modifiers, per-client model and endpoint permissions, ordered routes, credential pools (`priority`, `round_robin`, `minimum_cost`), passive circuit breakers, and credential cooldowns.
 - **Request policy:** Configurable request transforms and heuristic PII text redaction (enabled by default, with no client opt-out), plus client/provider/model-namespaced Chat reasoning restoration.
 - **Operations:** Process-local request, token, and daily budget admission; validated atomic configuration reload (`SIGHUP` or admin socket); bounded connection draining; and a `0600` Unix management socket.
-- **Observability:** Optional SQLite usage ledger with JSON output, opt-in metadata access logs, Prometheus metrics, and a separate authenticated usage dashboard.
+- **Observability:** Optional SQLite usage ledger with JSON output, opt-in metadata access logs, Prometheus metrics, and an authenticated usage dashboard (embedded or standalone).
 - **Private access and integrations:** Optional macOS WireGuard `/24` listener, Emacs (`gptel`) and AiderDesk client adapters, and offline migration tooling for existing ExHub deployments.
 
 ## Documentation
@@ -95,7 +95,7 @@ To persist completed usage, set an absolute `usage_db` path in the root JSON (in
 zig-out/bin/llmproxy usage stats --config ~/.config/llmproxy/example.json
 ```
 
-The command emits one JSON row per client/provider/model tuple. For a separate authenticated web dashboard over the ledger, see [docs/dashboard.md](docs/dashboard.md).
+The command emits one JSON row per client/provider/model tuple. For an embedded or standalone authenticated web dashboard over the ledger, see [docs/dashboard.md](docs/dashboard.md).
 
 ## Operations and administration
 

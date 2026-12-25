@@ -123,7 +123,8 @@ const Sections = struct {
     clients: []const Client = &.{},
     credential_pools: []const Pool = &.{},
 };
-const Document = struct { admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, access_log: bool = false, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null, wireguard: ?struct { service_id: Str, address: Str } = null }, include: []const Str = &.{}, gateway: Sections };
+const Dashboard = struct { enabled: bool = false, port: u16 = 9072, wireguard: bool = false };
+const Document = struct { dashboard: Dashboard = .{}, admin_socket: ?Str = null, drain_timeout_ms: u32 = 10000, usage_db: ?Str = null, access_log: bool = false, version: u32, server: struct { unix_socket: Str = "", http_port: ?u16 = null, wireguard: ?struct { service_id: Str, address: Str } = null }, include: []const Str = &.{}, gateway: Sections };
 
 pub fn match(pattern: Str, name: Str) bool {
     if (std.mem.endsWith(u8, pattern, "*")) return std.mem.startsWith(u8, name, pattern[0 .. pattern.len - 1]);
@@ -195,6 +196,8 @@ pub const Config = struct {
     access_log: bool = false,
     usage_db: ?[:0]const u8 = null,
     port: u16,
+    dashboard_port: ?u16 = null,
+    dashboard_wireguard: bool = false,
     wg_service: [:0]const u8 = "",
     wg_address: u32 = 0,
     data: Sections,
@@ -294,11 +297,17 @@ pub const Config = struct {
         }
     }
     fn bind(self: *Config, a: Alloc) !void {
+        const dashboard_hash = if (self.dashboard_port != null) blk: {
+            const value = try resolve(a, "env:LLMPROXY_DASHBOARD_TOKEN");
+            if (value.len < 32 or value.len > 256) return error.InvalidDashboardCredential;
+            break :blk digest(value);
+        } else null;
         const hashes = try a.alloc([32]u8, self.data.clients.len);
         for (self.data.clients, 0..) |c, i| {
             const token = try resolve(a, c.secret);
             if (token.len < 24) return error.WeakClientCredential;
             hashes[i] = digest(token);
+            if (dashboard_hash) |d| if (std.crypto.timing_safe.eql([32]u8, d, hashes[i])) return error.SharedDashboardCredential;
             for (hashes[0..i]) |old| if (std.crypto.timing_safe.eql([32]u8, old, hashes[i])) return error.DuplicateClientToken;
         }
         self.hashes = hashes;
@@ -308,6 +317,7 @@ pub const Config = struct {
             for (pool.credentials, 0..) |cred, j| {
                 keys[j] = try resolve(a, cred.secret);
                 const h = digest(keys[j]);
+                if (dashboard_hash) |d| if (std.crypto.timing_safe.eql([32]u8, d, h)) return error.SharedDashboardCredential;
                 for (hashes) |client_hash| if (std.crypto.timing_safe.eql([32]u8, h, client_hash)) return error.SharedClientCredential;
             }
             self.runtime[i] = .{ .keys = keys };
@@ -399,6 +409,14 @@ pub fn load(a: Alloc, io: std.Io, path: Str, bind_keys: bool) !Config {
         cfg.usage_db = try a.dupeSentinel(u8, db, 0);
     }
     if (doc.access_log and cfg.usage_db == null) return error.InvalidDatabase;
+    if (doc.dashboard.port == 0) return error.InvalidPort;
+    if (doc.dashboard.wireguard and (!doc.dashboard.enabled or cfg.wg_address == 0)) return error.InvalidWireGuard;
+    cfg.dashboard_wireguard = doc.dashboard.wireguard;
+    if (doc.dashboard.enabled) {
+        if (cfg.usage_db == null) return error.NoUsageDatabase;
+        if (doc.dashboard.port == cfg.port) return error.InvalidListener;
+        cfg.dashboard_port = doc.dashboard.port;
+    }
     cfg.access_log = doc.access_log;
     cfg.source = path;
     if (doc.drain_timeout_ms > 300000) return error.InvalidDrainTimeout;

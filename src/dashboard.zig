@@ -1,4 +1,4 @@
-//! Dedicated CLI actions: never boot the inference listeners or resolve upstream keys.
+//! Dashboard lifecycle and standalone usage commands.
 const std = @import("std");
 const cfg = @import("config.zig");
 const eq = cfg.eq;
@@ -8,7 +8,17 @@ extern fn history_begin(path: Z, write: bool) bool;
 extern fn history_row(id: Z, day: Z, model: Z, provider: Z, stamp: Z, input: i64, output: i64, count: i64, cost: f64) bool;
 extern fn history_finish(action: Z) bool;
 extern fn history_close() void;
-extern fn dashboard_serve(db: Z, logs: bool, admin: ?Z, port: u16, service: Z, ip: u32, html: Z, css: Z, js: Z) bool;
+extern fn dashboard_serve(db: Z, logs: bool, admin: ?Z, port: u16, service: Z, ip: u32, html: Z, css: Z, js: Z, embedded: bool) bool;
+pub extern fn dashboard_stop() void;
+
+pub fn startEmbedded(c: cfg.Config) !void {
+    try serveHttp(c, c.dashboard_port.?, c.dashboard_wireguard, true);
+}
+
+fn serveHttp(c: cfg.Config, listen: u16, vpn: bool, embedded: bool) !void {
+    if (!dashboard_serve(c.usage_db.?.ptr, c.access_log, if (c.admin_socket) |s| s.ptr else null, listen, c.wg_service.ptr, if (vpn) c.wg_address else 0, @embedFile("dashboard/index.html"), @embedFile("dashboard/style.css"), @embedFile("dashboard/app.js"), embedded)) return error.DashboardUnavailable;
+}
+
 extern fn dashboard_export(db: Z, csv: bool) bool;
 const Row = struct {
     id: Str,
@@ -82,7 +92,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, args: []const [:0]const u8) !void {
     if (serve) {
         const listen = port orelse 9072;
         if (listen == 0 or listen == c.port or (vpn and c.wg_address == 0)) return error.InvalidListener;
-        if (!dashboard_serve(db, c.access_log, if (c.admin_socket) |s| s.ptr else null, listen, c.wg_service.ptr, if (vpn) c.wg_address else 0, @embedFile("dashboard/index.html"), @embedFile("dashboard/style.css"), @embedFile("dashboard/app.js"))) return error.DashboardUnavailable;
+        try serveHttp(c, listen, vpn, false);
     } else if (exporting) {
         const fmt = format orelse "json";
         if (!eq(fmt, "csv") and !eq(fmt, "json")) return error.Usage;

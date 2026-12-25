@@ -1,6 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "allOf": [{"if":{"properties":{"access_log":{"const":true}},"required":["access_log"]},"then":{"required":["usage_db"]}}],
+  "allOf": [
+    {"if":{"required":["dashboard"],"properties":{"dashboard":{"required":["wireguard"],"properties":{"wireguard":{"const":true}}}}},"then":{"properties":{"server":{"required":["wireguard"]}}}},
+    {"if":{"properties":{"access_log":{"const":true}},"required":["access_log"]},"then":{"required":["usage_db"]}},
+    {"if":{"properties":{"dashboard":{"properties":{"enabled":{"const":true}},"required":["enabled"]}},"required":["dashboard"]},"then":{"required":["usage_db"]}}
+  ],
   "title": "llmproxy v1",
   "type": "object",
   "properties": {
@@ -74,6 +78,17 @@
       "$ref": "#/$defs/sections"
     },
     "access_log": { "type": "boolean", "default": false },
+    "dashboard": {
+      "type": "object",
+      "if": {"required":["wireguard"],"properties":{"wireguard":{"const":true}}},
+      "then": {"required":["enabled"],"properties":{"enabled":{"const":true}}},
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "wireguard": { "type": "boolean", "default": false },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 9072 }
+      }
+    },
     "usage_db": {
       "type": "string",
       "pattern": "^/.+"

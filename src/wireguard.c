@@ -81,20 +81,34 @@ static unsigned service_index(const char *uuid, uint32_t ip) {
     return index;
 }
 
+static int bind_tunnel(unsigned index, uint32_t address, uint16_t port) {
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(address)};
+    int fd = socket(AF_INET, SOCK_STREAM, 0), reuse = 1;
+    if (fd < 0) return -1;
+    if (setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof index) ||
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse) ||
+        bind(fd, (struct sockaddr *)&addr, sizeof addr) || fcntl(fd, F_SETFL, O_NONBLOCK) || listen(fd, 256)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// libevent owns the dashboard fd; never publish it to inference workers.
+int wg_dashboard(const char *uuid, uint32_t address, uint16_t port, unsigned *current) {
+    unsigned index = service_index(uuid, address);
+    if (index == *current) return -1;
+    *current = index;
+    return index ? bind_tunnel(index, address, port) : -1;
+}
+
 void wg_refresh(const char *uuid, uint32_t address, uint16_t port) {
     unsigned index = service_index(uuid, address);
     if (index == bound_index) return;
     wg_close();
     if (!index) return;
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(address)};
-    int fd = socket(AF_INET, SOCK_STREAM, 0), reuse = 1;
+    int fd = bind_tunnel(index, address, port);
     if (fd < 0) return;
-    if (setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof index) ||
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse) ||
-        bind(fd, (struct sockaddr *)&addr, sizeof addr) || fcntl(fd, F_SETFL, O_NONBLOCK) || listen(fd, 256)) {
-        close(fd);
-        return;
-    }
     pthread_mutex_lock(&lock);
     listener = fd;
     bound_index = index;
@@ -115,6 +129,9 @@ bool wg_peer(int fd, unsigned index, uint32_t address) {
     return index && !getsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &scoped, &len) && scoped == index;
 }
 #else
+int wg_dashboard(const char *uuid, uint32_t address, uint16_t port, unsigned *current) {
+    (void)uuid; (void)address; (void)port; *current = 0; return -1;
+}
 void wg_refresh(const char *uuid, uint32_t address, uint16_t port) { (void)uuid; (void)address; (void)port; }
 bool wg_peer(int fd, unsigned index, uint32_t address) { (void)fd; (void)index; (void)address; return false; }
 #endif

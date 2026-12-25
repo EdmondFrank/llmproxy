@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "dashboard": { "enabled": false, "port": 9072, "wireguard": false },
   "admin_socket": "/tmp/llmproxy-private/admin.sock",
   "drain_timeout_ms": 15000,
   "server": {

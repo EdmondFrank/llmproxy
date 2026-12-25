@@ -168,6 +168,85 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(r.status, status, path)
         return r, data
 
+    def test_embedded(self):
+        self.cli()
+        cfg = json.loads(self.conf.read_text())
+        cfg["server"] = {"unix_socket": str(self.conf.parent / "proxy.sock")}
+        env = {
+            k: secrets.token_hex(24)
+            for k in ("LLM_CLIENT_TOKEN", "LOCAL_TOKEN_A", "LOCAL_TOKEN_B")
+        }
+        args = ["--config", self.conf]
+
+        def check(action, values, valid):
+            result = subprocess.run(
+                [BIN, "config", action, *args],
+                env=values,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode == 0, valid)
+
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            self.port = reserved.getsockname()[1]
+            cfg["dashboard"] = dict(enabled=True, port=self.port)
+            self.conf.write_text(
+                json.dumps(dict(cfg, server=dict(http_port=self.port)))
+            )
+            check("validate", {}, False)
+            cfg["dashboard"]["wireguard"] = True
+            self.conf.write_text(json.dumps(cfg))
+            check("validate", {}, False)
+            cfg["dashboard"]["wireguard"] = False
+            self.conf.write_text(json.dumps(cfg))
+            check("validate", {}, True)
+            check("check", env, False)
+            check(
+                "check", dict(env, LLMPROXY_DASHBOARD_TOKEN=env["LOCAL_TOKEN_A"]), False
+            )
+            env["LLMPROXY_DASHBOARD_TOKEN"] = secrets.token_hex(24)
+            check("check", env, True)
+            reserved.listen()
+            cmd = [BIN, "serve", *args]
+            failed = subprocess.run(cmd, env=env, capture_output=True, timeout=5)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"DashboardUnavailable", failed.stderr)
+
+        self.headers = {}
+        with subprocess.Popen(cmd, env=env) as process:
+            try:
+                for _ in range(120):
+                    try:
+                        self.request("/api/usage/summary", 401)
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(0.025)
+                else:
+                    self.fail("embedded dashboard startup")
+                self.headers = {
+                    "Origin": f"http://127.0.0.1:{self.port}",
+                    "X-LLM-Dashboard": "login",
+                }
+                self.request("/api/login", 401, env["LLM_CLIENT_TOKEN"])
+                r, data = self.request(
+                    "/api/login", body=env["LLMPROXY_DASHBOARD_TOKEN"]
+                )
+                self.headers = {
+                    "Cookie": r.getheader("Set-Cookie").split(";")[0],
+                    "X-LLM-Dashboard": json.loads(data)["session"],
+                }
+                self.request("/api/usage/summary")
+                self.request("/api/system/status")
+                self.assertTrue(Path(cfg["server"]["unix_socket"]).is_socket())
+            finally:
+                process.terminate()
+                try:
+                    self.assertEqual(process.wait(timeout=5), 0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    raise
+
     def test_access(self):
         self.start()
         path = "/api/usage/summary"
