@@ -1,201 +1,203 @@
-# llmproxy — standalone Zig + otpz LLM gateway
+# llmproxy
 
-[User guide and quickstart](GUIDE.md) · [Emacs and AiderDesk](integrations/README.md) · [Agent instructions](AGENTS.md) · [Design](DESIGN.md)
+A local-first, authenticated LLM gateway written in Zig. llmproxy gives clients a single OpenAI-, Anthropic-, and Gemini-compatible endpoint in front of one or more upstream model providers, with per-client access control, credential pools, optional protocol conversion, PII text redaction, usage accounting, and a private management socket.
 
-[Access logging](docs/logging.md) · [Usage dashboard](docs/dashboard.md) · [Historical migration](migration/TOKEN_USAGE.md)
+llmproxy runs on loopback or a private tunnel by default. It is designed for a workstation, a personal server, or a small trusted fleet—not as an unauthenticated public edge proxy.
 
-Requires Zig 0.17, libevent, libcurl, SQLite 3 (JSON support), pthreads, pkg-config and PCRE2 (libpcre2-8). Python 3 for tests. The default
-build uses a pinned otpz revision and content hash in `build.zig.zon`; use
-`zig build -Dotpz=../otpz` to build against a local sibling instead. Tested on macOS.
+## Features
+
+- **Multiple API formats:** Native OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent` / `streamGenerateContent` endpoints, plus opt-in cross-protocol text and tool-call conversion.
+- **Routing and credentials:** Model aliases and variant modifiers, per-client model and endpoint permissions, ordered routes, credential pools (`priority`, `round_robin`, `minimum_cost`), passive circuit breakers, and credential cooldowns.
+- **Request policy:** Configurable request transforms and heuristic PII text redaction (enabled by default, with no client opt-out), plus client/provider/model-namespaced Chat reasoning restoration.
+- **Operations:** Process-local request, token, and daily budget admission; validated atomic configuration reload (`SIGHUP` or admin socket); bounded connection draining; and a `0600` Unix management socket.
+- **Observability:** Optional SQLite usage ledger with JSON output, opt-in metadata access logs, Prometheus metrics, and a separate authenticated usage dashboard.
+- **Private access and integrations:** Optional macOS WireGuard `/24` listener, Emacs (`gptel`) and AiderDesk client adapters, and offline migration tooling for existing ExHub deployments.
+
+## Documentation
+
+| Topic | Document |
+| --- | --- |
+| Client setup and running a gateway | [User guide](GUIDE.md) |
+| Architecture, routing, protocols, and limits | [Design](DESIGN.md) |
+| Configuration fields and validation rules | [JSON schema](config/schema.json) |
+| Deployment boundaries and vulnerability reporting | [Security policy](SECURITY.md) |
+| Shipped capabilities and planned work | [Roadmap](ROADMAP.md) |
+| Development setup and pull request guidelines | [Contributing](CONTRIBUTING.md) |
+| Emacs and AiderDesk adapters | [Client integrations](integrations/README.md) |
+| Access logs and usage dashboard | [Access logging](docs/logging.md), [Usage dashboard](docs/dashboard.md) |
+| Migrating routes or usage from ExHub | [Offline rollout](migration/ROLLOUT.md), [Qualification](migration/QUALIFICATION.md), [Rollback](migration/ROLLBACK.md), [Usage import](migration/TOKEN_USAGE.md) |
+
+## Requirements
+
+- **Zig 0.17.0** and a C compiler with libc and pthreads.
+- **System libraries:** libcurl, SQLite 3 (with JSON support), PCRE2 (`libpcre2-8`), and libevent 2.1, discoverable via `pkg-config`.
+- **Python 3** (3.11+ recommended) for tests. Optional Node.js tests cover the dashboard UI and TypeScript client adapter and are skipped when Node is unavailable.
+
+The default build fetches a pinned `otpz` revision and verifies its content hash via `build.zig.zon`. To build against a local sibling checkout for compatibility testing, pass `-Dotpz=../otpz` (the release dependency pin is not changed).
+
+llmproxy is tested on macOS. Non-macOS platforms are not yet fully qualified (see the [roadmap](ROADMAP.md)), and the optional WireGuard listener integration is macOS-only.
+
+On macOS, install the library dependencies with Homebrew (install Zig 0.17.0 from [ziglang.org](https://ziglang.org/download/) or your version manager):
 
 ```sh
-zig build
+brew install pcre2 libevent sqlite curl pkg-config
+```
+
+## Build and test
+
+From the repository root:
+
+```sh
+zig build -Doptimize=ReleaseSafe
 zig build test
 zig build test -Doptimize=ReleaseSafe
 ```
 
-## Standalone gateway (8A–8I)
+The binary is written to `zig-out/bin/llmproxy`. `zig build test` runs the local integration suites against temporary loopback mocks and synthetic credentials; it does not make external network requests.
 
-Try the CLI without network access or credentials:
+## Try the offline CLI
+
+You can explore configuration validation and routing without network access or credentials:
 
 ```sh
+zig build
 zig-out/bin/llmproxy config validate --config config/example.json
 zig-out/bin/llmproxy providers list --config config/example.json
 zig-out/bin/llmproxy models resolve qwen3--no-think+effort-medium --config config/example.json
-zig-out/bin/llmproxy routes explain --config config/example.json --model fast --client editor --tokens 100000
+zig-out/bin/llmproxy routes explain --config config/example.json --model fast --client editor --endpoint chat --tokens 100000
 ```
 
-Copy `config/example.json` and `config/providers.json` to a trusted private
-configuration directory, copy `config/exhub-transforms.json`, choose an unused loopback port or
-an absolute socket under an existing 0700 parent and set the provider URLs, models and actual billing weights. Inject
-only the referenced variables using your secret manager. Do not put values
-in JSON or command arguments. Validate with the same environment used to serve:
+`routes explain` evaluates static configuration and the supplied token estimate. It does not check live provider health or send a prompt.
 
-```sh
-zig-out/bin/llmproxy config check --config ~/.config/llmproxy/example.json
-zig-out/bin/llmproxy serve --config ~/.config/llmproxy/example.json
-```
+## Run your first gateway
 
-Clients use `http://127.0.0.1:9071/v1` (example) or a Unix socket with a gateway client token. The initial
-service supports native Chat Completions, Responses, Anthropic Messages and
-a local model list. It is **not** a complete replacement for ExHub policy;
-text redaction is on by default; usage persistence and protocol conversion are opt-in. See [DESIGN.md](DESIGN.md) for the
-contract, [schema](config/schema.json), [next steps](ROADMAP.md), and
-`tests/gateway.py` for an isolated end-to-end example with ephemeral credentials.
+For a complete walkthrough—including a minimal single-provider configuration and client `curl` helpers—see [Build and run](GUIDE.md#build-and-run) in the user guide. The short version:
 
-## Protocol conversion and usage
+1. Create a private configuration directory (`0700`) and copy `config/example.json` together with its included files (`config/providers.json` and `config/exhub-transforms.json`) into it, keeping their relative filenames.
+2. Set your provider base URLs, model patterns, billing weights, and client model permissions. Choose an unused loopback port or an absolute Unix socket path inside an existing `0700` directory.
+3. Keep credentials out of JSON. Configuration uses `env:NAME` references (`LLM_CLIENT_TOKEN`, `GITEEAI_TOKEN_API_KEY`, and `GITEEAI_REQUEST_API_KEY` in `config/example.json`); inject the values through your secret manager into the gateway process environment only.
+4. Validate and start:
 
-Keep `convert` omitted unless you want cross-protocol routing. To expose an
-OpenAI Chat provider to other clients, set `"convert": true` on that provider
-and permit the desired client endpoint in its routes. `"protocol": "responses"`
-uses a Responses upstream; `"gemini"` uses a `/v1beta` base. Native `openai`
-without conversion still forwards Responses natively. See DESIGN.md for limits.
+   ```sh
+   zig-out/bin/llmproxy config check --config ~/.config/llmproxy/example.json
+   zig-out/bin/llmproxy serve --config ~/.config/llmproxy/example.json
+   ```
 
-To persist completed usage, add an absolute `usage_db` path to the root JSON
-in a private, existing 0700 directory. Optionally add `pricing` to each provider
-with numeric `input_per_million` and `output_per_million` USD rates. Set both
-rates to match your contract. Without pricing, costs are unknown, not zero.
+Clients connect to `http://127.0.0.1:9071/v1` (or your configured Unix socket) and authenticate with a **gateway client token**, never a provider API key. `config validate` checks structure and semantics offline without secrets; `config check` also resolves `env:` references.
+
+### Protocol conversion and usage accounting
+
+Native routing is the default. To expose a Chat Completions provider to Responses or Anthropic clients, set `"convert": true` on that provider and allow the desired client endpoint in its routes. Setting `"protocol": "responses"` selects a Responses upstream, and `"gemini"` selects a `/v1beta` Gemini base. Conversion covers common text and function-call flows, not lossless SDK parity—see [Protocol conversion and boundaries](DESIGN.md#protocol-conversion-and-boundaries).
+
+To persist completed usage, set an absolute `usage_db` path in the root JSON (inside an existing private `0700` directory) and optionally configure per-provider `pricing` rates (`input_per_million` and `output_per_million` in USD). Without pricing, cost is recorded as unknown, not zero:
 
 ```sh
 zig-out/bin/llmproxy usage stats --config ~/.config/llmproxy/example.json
 ```
 
-The CLI emits one JSON row per client/provider/model. `tests/protocols.py`
-exercises 32 combinations (4 APIs × 4 upstream formats × streamed/buffered),
-fragmented tool arguments, reasoning, interruption, estimates and cost totals.
+The command emits one JSON row per client/provider/model tuple. For a separate authenticated web dashboard over the ledger, see [docs/dashboard.md](docs/dashboard.md).
 
-## Operations (8H–8I)
+## Operations and administration
 
-`config/operations.json` is a local two-provider example, not production pricing.
-It needs a private directory, the referenced injected variables and two trusted
-local mock origins. Do not point real credentials at untrusted processes.
+`config/operations.json` is a two-provider local example illustrating quotas, balancing, persistence, and administration (its weights and rates are illustrative, not production prices). Run it only with private directories, injected environment variables, and trusted origins.
+
+Management is disabled by default and listens only on a private `0600` Unix socket (`admin_socket`), never on TCP. Place the socket inside a dedicated, pre-existing `0700` directory:
 
 ```sh
 zig-out/bin/llmproxy config validate --config config/operations.json
-# For a running instance configured with this private admin socket:
+
+# With admin_socket set to /tmp/llmproxy-private/admin.sock:
 admin=/tmp/llmproxy-private/admin.sock
-curl --unix-socket "$admin" http://localhost/admin/status
-curl --unix-socket "$admin" http://localhost/metrics
-curl --unix-socket "$admin" -X POST http://localhost/admin/config/validate
-curl --unix-socket "$admin" -X POST http://localhost/admin/config/reload
+curl -q --unix-socket "$admin" http://localhost/admin/status
+curl -q --unix-socket "$admin" http://localhost/metrics
+curl -q --unix-socket "$admin" -X POST http://localhost/admin/config/validate
+curl -q --unix-socket "$admin" -X POST http://localhost/admin/config/reload
 ```
 
-The management socket is disabled by default. No public admin listener. Use a
-dedicated 0700 directory. `SIGHUP` reloads configuration; `SIGTERM` requests
-bounded draining. See DESIGN.md for admission semantics, limits and restrictions.
+Use atomic file replacement when editing candidate config files. `SIGHUP` is equivalent to `/admin/config/reload`; invalid candidates are rejected without disturbing active requests. `SIGINT` or `SIGTERM` initiates a bounded drain (`drain_timeout_ms`, default 10 seconds); a second signal forces cancellation. Listener, database path, upstream URL/protocol, or client/provider identity changes require a staged process replacement rather than hot reload. See [Management and lifecycle](DESIGN.md#management-and-lifecycle) for details.
 
-## Optional Pi integration (real generation; not part of `zig build test`)
+## Optional WireGuard access (macOS)
 
-Use `--port` to choose an unused temporary loopback port (default 9071). Pi runs
-in an isolated temporary home with its own settings directory, using its OpenAI
-provider override with the client token in its environment. No bridge, MCP,
-session storage, or user config changes. `--tool` opts into a single
-fixed-output local extension to test a multi-turn tool call.
+To add a private IPv4 `/24` listener alongside loopback, configure `server.wireguard` and restart the gateway (listener changes are not hot-reloaded):
 
-Inject a funded provider API key into the test process using your secret manager
-of choice (here via [`envless`](https://github.com/biliboss/envless), or export
-`GITEE_AI_TEST_TOKEN` yourself):
-
-```sh
-# Direct upstream: requires a funded test key in GITEE_AI_TEST_TOKEN (override with --key-env).
-export ENVLESS_ROOT=/path/to/private/envless-vault
-envless exec --env=dev -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct --port 19071
-# Override the direct origin/model if needed:
-# envless exec -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct --base-url https://provider.example.com/v1 --key-env MY_PROVIDER_KEY
-# Separate compatibility test; requires a trusted ExHub on loopback:9069.
-python3 tests/pi_smoke.py zig-out/bin/llmproxy --pooled --tool --port 19071
+```json
+{"http_port": 9071, "wireguard": {"service_id": "00000000-0000-0000-0000-000000000000", "address": "10.23.0.21"}}
 ```
 
-Add `--responses` to test Pi Responses → Chat conversion. Successful smoke runs
-check an ephemeral SQLite database for exactly one row per model turn.
-A quota error is not automatically retried with another credential. The pooled
-path uses ExHub's model routing and is not evidence of direct generation success.
+- `service_id` is the WireGuard.app service UUID from `scutil --nc list` (`00000000-0000-0000-0000-000000000000` above is a placeholder—replace it with your real UUID).
+- `address` must be a private IPv4 host address (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`) other than `.0` or `.255` assigned to that local tunnel interface.
+
+The listener verifies the VPN service identity, WireGuard subtype, interface, address, and `/24` mask, and admits only peers within that `/24`. If the tunnel is missing or mismatched, new WireGuard admissions stop while loopback remains available; the gateway keeps retrying. Verify peer routes through WireGuard before sending traffic—HTTP inside the tunnel is still cleartext HTTP, relying on the encrypted WireGuard transport. Never distribute provider credentials to clients. Administration and metrics remain on the private Unix socket. Remove `wireguard` and restart to disable tunnel access.
+
+## Client integrations
+
+Opt-in Emacs (`gptel`) and AiderDesk adapters in [`integrations/`](integrations/README.md) connect directly to llmproxy and inject a scoped gateway client token into a child `curl` process via a secret manager, so editor processes never hold provider keys. See [integrations/README.md](integrations/README.md) for setup and environment variables.
+
+## Optional live smoke tests and network probes
+
+These checks are **not** part of `zig build test` and are never run in CI:
+
+- **Pi generation smoke test (`tests/pi_smoke.py`):** Performs real, potentially billable provider generations. It runs Pi in an isolated temporary home with its own settings directory and an ephemeral loopback port (`--port`), using its OpenAI provider override with the gateway client token in the environment. It does not modify user configuration, sessions, or global tools. Pass `--tool` to exercise one fixed-output local extension for a multi-turn tool call, and `--responses` to test Responses-to-Chat conversion.
+
+  Inject a funded provider API key into the test process with your secret manager (for example [`envless`](https://github.com/biliboss/envless), or set the variable in your environment directly):
+
+  ```sh
+  # Direct upstream generation: requires GITEE_AI_TEST_TOKEN (override with --key-env).
+  export ENVLESS_ROOT=/path/to/private/envless-vault
+  envless exec --env=dev -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct --port 19071
+
+  # Override the direct origin or key variable:
+  # envless exec -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct \
+  #   --base-url https://provider.example.com/v1 --key-env MY_PROVIDER_KEY
+
+  # Separate compatibility test: requires a trusted local ExHub on loopback:9069.
+  python3 tests/pi_smoke.py zig-out/bin/llmproxy --pooled --tool --port 19071
+  ```
+
+  A successful run verifies exactly one row per model turn in an ephemeral SQLite database. A quota error is not automatically retried with another credential. The `--pooled` path uses ExHub's model routing and is not evidence that direct upstream generation works.
+- **External catalog probe (`probe.py`):** `python3 probe.py zig-out/bin/llmproxy` makes **real outbound network requests** to three public unauthenticated `/v1/models` endpoints (OpenAI, Anthropic, and Moark) to check transport behavior. Never run it in offline CI expecting zero external connections.
+- **Local load qualification (`bench/qualify.py`):** Run against a ReleaseSafe build on an idle machine with ample file descriptors (`ulimit -n`). It targets local mocks only—never point benchmarks at an external or production service. `--waves 120` is a long, resource-intensive run. See [migration/QUALIFICATION.md](migration/QUALIFICATION.md).
 
 ## Legacy fixed-origin sidecar (no arguments)
 
-Tests run a temporary loopback HTTP mock and private Unix socket. For a manual
-mock run, supply the port of your own loopback server:
+Running `llmproxy` with no arguments starts a legacy compatibility transport (`LLM_SOCKET` and `LLM_ORIGIN`) retained for existing ExHub deployments. It is **not** the authenticated gateway:
+
+- There is **no client authentication**, no PII redaction, and no usage accounting.
+- Client `Authorization` headers are forwarded to `LLM_ORIGIN`.
+- Anyone who can reach the socket can use the configured upstream.
+
+Use it only with a private `0700` socket directory, an absolute socket path, and a trusted origin (a local mock in development). Do not use it for real prompts or provider keys—prefer `serve --config` instead.
+
+For a manual local mock run (replace port `8080` with your own loopback mock server):
 
 ```sh
 sockdir=$(mktemp -d /tmp/llmproxy.XXXXXXXX)
+chmod 700 "$sockdir"
 echo "$sockdir/proxy.sock"
 LLM_SOCKET="$sockdir/proxy.sock" LLM_ORIGIN=http://127.0.0.1:8080 zig-out/bin/llmproxy
 ```
 
-Use `curl --unix-socket /path/to/proxy.sock http://local/v1/models` in
-another shell. SIGINT/SIGTERM stops the service. Use a dedicated `0700` owner-only
-parent (enforced by the binary), an absolute socket path, and a trusted mock origin
-without a path. There is **no client authentication** in this mode and client
-`Authorization` headers are forwarded to the configured origin: anyone who can
-reach the socket can use the upstream. No PII scrubbing or accounting runs here.
-Do not use it for real prompts or provider keys; prefer `serve --config` instead.
+In another shell, run `curl --unix-socket "$sockdir/proxy.sock" http://local/v1/models` (using the socket path printed above). Press Ctrl-C or send SIGTERM to stop the sidecar.
 
-## Transport contract
+## Transport notes
 
-* One origin per process. HTTPS explicitly enables libcurl peer certificate and
-  hostname verification (`SSL_VERIFYPEER`/`SSL_VERIFYHOST`), with self-signed CA
-  coverage in `tests/integrations.py`. Cleartext upstream HTTP is limited to
-  `127.0.0.1`. For upstreams signed by a private CA, set `LLMPROXY_CA_BUNDLE` to an
-  absolute PEM CA bundle path (`CURLOPT_CAINFO`); never point it at an untrusted
-  bundle. No redirects or ambient proxy. No external downloads required.
-* `src/main.zig`: otpz one_for_one supervisor, four gen_server workers owning
-  pthread handles, periodic health checks. Native crashes affect the process.
-* `src/io.c`: four otpz-supervised libcurl multi loops, each up to 192 active
-  Unix sockets and 64 MiB of reserved request bodies. Excess body reservations
-  get 503; a full loop stops accepting. Kernel backlog requested: 1024.
-  HTTP/1.1 upstream, 8s connect, 120s low-speed, 600s total. Per-stream
-  output capped at 64 KiB; pause before framing a chunk that cannot fit and
-  resume after draining. Five-second local read/write inactivity deadline.
-  The fixed-origin sidecar drains for up to one second before cancellation.
-* `src/transport.zig`: one HTTP request per socket, GET/POST `/v1/` prefix,
-  16 KiB headers, 8 MiB buffered body, Content-Length only. Explicit header
-  allowlists. No multipart-specific handling, Expect, request compression or
-  pipelining. Upstream status and selected headers pass through. Responses
-  are re-chunked as received; a stalled client pauses its transfer. No
-  full-response collection. A truncated response never gets a final chunk.
+- **TLS and origins:** Standalone gateway upstreams must use trusted HTTPS origins (or explicit `127.0.0.1` HTTP for local models). HTTPS explicitly enables libcurl peer certificate and hostname verification. For upstreams signed by a private CA, set `LLMPROXY_CA_BUNDLE` to an absolute PEM CA bundle path; never point it at an untrusted bundle. Redirects and ambient proxy environment variables are ignored; an explicit per-provider `proxy` URL can be configured and never falls back to a direct connection on proxy failure.
+- **Concurrency model:** `src/main.zig` uses an `otpz` supervisor with worker threads. Blocking libcurl multi loops live on worker threads off the `otpz` scheduler, owning their own sockets and bounded buffers.
+- **Bounded memory and backpressure:** Transport loops bound concurrent transfers and reserved request bodies, returning HTTP 503 when capacity is exhausted. Streaming responses pause upstream reads before a chunk would exceed per-stream output buffers and resume after the client drains. Truncated responses never emit a fabricated terminal chunk.
+- **HTTP framing:** HTTP/1.1 upstream with one request per client connection, explicit header allowlists, bounded header and body sizes, and no pipelining, request compression, or `Expect` handling. Client disconnects cancel the corresponding upstream transfer. See [Design](DESIGN.md) for gateway routing, timeout, and limit details.
 
-## Optional ExHub migration and benchmarks (external checkout required)
+## Migrating from ExHub and benchmarking
 
-Standalone `llmproxy` does not require ExHub (an external Elixir/Erlang LLM gateway)
-or Erlang/Elixir. If you operate an ExHub installation and want to migrate routes
-or compare transport behavior, the optional tools in `migration/` and
-`bench.py`/`bench.exs` work against a **local ExHub checkout and release build**
-that you supply:
+Standalone llmproxy does **not** require ExHub (an external Elixir/Erlang LLM gateway) or Erlang/Elixir. If you already operate ExHub and want to migrate routes or compare transport behavior, the optional tools in `migration/` and `bench.py` / `bench.exs` work against a **local ExHub checkout and release build** that you supply:
 
-- [Offline route migration](migration/ROLLOUT.md), [qualification gates](migration/QUALIFICATION.md),
-  and [rollback boundaries](migration/ROLLBACK.md). Exports and generated candidates
-  stay in private `0700` directories (gitignored) and are verified offline against
-  local mocks (`python3 migration/verify.py PRIVATE_EXPORT_DIR`).
-- [ExHub daily usage import](migration/TOKEN_USAGE.md) for the usage ledger and dashboard.
-- `python3 bench.py` (run from an ExHub checkout with development Erlang/Elixir on
-  `PATH`) measures ExHub's `Exhub.ProxyClient` against a local HTTP mock via
-  `bench.exs`. It is not part of `zig build test` and never contacts an external service.
-- `python3 probe.py zig-out/bin/llmproxy` is an **opt-in external network** check of
-  three public `/v1/models` endpoints (OpenAI, Anthropic, Moark) without credentials;
-  never run it in offline CI expecting zero external connections.
-
-## Optional WireGuard access (macOS)
-
-To add a private IPv4 /24 listener alongside loopback, set `server` as below.
-Replace the placeholder UUID with the WireGuard.app service from `scutil --nc list`
-and use the local tunnel address. Restart the standalone gateway after changes.
-
-```json
-{"http_port":9071,"wireguard":{"service_id":"11111111-2222-4333-8444-555555555555","address":"10.23.0.21"}}
-```
-
-Here `service_id` is a placeholder UUID for illustration — replace it with your
-actual WireGuard service UUID from `scutil --nc list`. `address` must be a
-private IPv4 host address (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`)
-other than `.0` or `.255` on the local tunnel interface.
-
-A missing or mismatched tunnel leaves the local API available. The gateway
-retries automatically. Only hosts within the same /24 can use this listener.
-Verify peer routes through WireGuard before sending a gateway bearer token:
-HTTP itself is not TLS. Never distribute provider credentials. Administration
-and metrics stay on the private Unix socket. Remove `wireguard` and restart
-to disable tunnel access.
+- **Offline route migration:** See [ROLLOUT.md](migration/ROLLOUT.md), [QUALIFICATION.md](migration/QUALIFICATION.md), and [ROLLBACK.md](migration/ROLLBACK.md). Keep exports and generated candidate configs in private `0700` directories (gitignored), and verify them offline against local mocks with `python3 migration/verify.py PRIVATE_EXPORT_DIR`. Never publish imported routes until credential ownership has been reviewed.
+- **Historical usage import:** [Importing ExHub daily usage](migration/TOKEN_USAGE.md) loads historical usage into the SQLite ledger and dashboard.
+- **Transport comparison:** Running `python3 bench.py` from an ExHub checkout (with development Erlang/Elixir on `PATH`) measures ExHub's `Exhub.ProxyClient` against a local HTTP mock via `bench.exs`. It is not part of `zig build test` and never contacts an external service.
 
 ## Security and license
 
-See [SECURITY.md](SECURITY.md) for private vulnerability reporting and deployment security boundaries. Licensed under the [MIT License](LICENSE).
+llmproxy is a local or private-tunnel gateway, not a public edge reverse proxy. Keep it on loopback (or a verified WireGuard tunnel), keep the admin socket on a `0600` Unix socket, store only `env:NAME` references in config, and remember that PII redaction and budget counters are heuristics rather than guarantees.
+
+See [SECURITY.md](SECURITY.md) for the full threat model and private vulnerability reporting. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Licensed under the [MIT License](LICENSE).

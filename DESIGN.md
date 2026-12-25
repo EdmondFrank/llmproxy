@@ -1,11 +1,24 @@
 # llmproxy — gateway design
 
+This document describes llmproxy's runtime architecture, routing and policy contracts, protocol boundaries, and operational behavior. For client setup see the [user guide](GUIDE.md); for deployment boundaries and vulnerability reporting see the [security policy](SECURITY.md).
+
+- [Two explicit modes](#two-explicit-modes)
+- [Configuration and lifetime](#configuration-and-lifetime)
+- [Request path](#request-path)
+- [Listeners and upstream policy](#listeners-and-upstream-policy)
+- [Policy and redaction](#policy-and-redaction)
+- [Protocol conversion and boundaries](#protocol-conversion-and-boundaries)
+- [Optional usage ledger](#optional-usage-ledger)
+- [Admission and routing policy](#admission-and-routing-policy)
+- [Management and lifecycle](#management-and-lifecycle)
+- [ExHub migration compatibility](#exhub-migration-compatibility)
+
 ## Two explicit modes
 
 `serve --config FILE` starts an authenticated, independent HTTP/1.1 service on a
 private Unix socket and/or IPv4 loopback port. No ExHub, BEAM, vault service or provider SDK is needed.
-No arguments preserves the fixed-origin transport for existing ExHub deployments.
-Never treat transport mode as a gateway: it trusts the calling process and
+Running with no arguments preserves the legacy fixed-origin transport for existing ExHub deployments.
+Never treat legacy transport mode as a gateway: it trusts the calling process and
 forwards upstream authorization. The two modes cannot share a socket.
 
 ## Configuration and lifetime
@@ -48,8 +61,8 @@ the old snapshot. Only preparation, not network I/O, holds a read lock.
    response must fit the output buffer. No upstream catalog call.
 4. POST supports exact `/v1/chat/completions`, `/v1/responses`, `/v1/messages`
    paths without queries. JSON must be an object with a model, nesting <=64.
-   Native routing is the default. See 8F below for conversion and Gemini endpoints.
-5. `routing.zig` resolves a single alias then ExHub Qwen modifiers. Supported
+   Native routing is the default. See [Protocol conversion and boundaries](#protocol-conversion-and-boundaries) for conversion and Gemini endpoints.
+5. `routing.zig` resolves a single alias then Qwen variant modifiers (compatible with ExHub syntax). Supported
    Chat suffixes after `--`, separated by `+`: `think`, `no-think`, `keep-think`,
    `no-keep-think`, `effort-low`, `effort-medium`, `effort-xhigh`, `kv-key=value`.
    Unknown combinations remain literal model names. Rules and client permissions
@@ -67,12 +80,13 @@ the old snapshot. Only preparation, not network I/O, holds a read lock.
    upstream authority. URLs include a base path and no trailing slash. Provider
    auth is rebuilt using Bearer or Anthropic x-api-key and version 2023-06-01.
    No inbound credentials, cookies or arbitrary headers are forwarded. Responses
-   stream through the existing bounded libcurl multi loops. The gateway policies below apply before dispatch. Usage is opt-in; budgets are not enforced.
+   stream through the existing bounded libcurl multi loops. The gateway policies below apply before dispatch. Usage persistence is opt-in; local admission limits apply only when configured.
 
 CLI decisions report provider/credential labels only. Local failures use HTTP
 400 (malformed), 401 (authentication), 403 (model denied), 404 (no route),
 413 (size), 502 (upstream), or 503 (capacity). No response replay.
-## 8D: listeners and upstream policy
+
+## Listeners and upstream policy
 
 `server.http_port` (1–65535) always binds 127.0.0.1. `server.unix_socket`
 may be used instead or in addition. Failure of either configured local listener
@@ -96,7 +110,7 @@ and hostname verification; `LLMPROXY_CA_BUNDLE` (absolute PEM path) optionally
 supplies a private CA trust bundle. A proxy failure never switches to a direct connection.
 Use trusted proxies only and avoid proxying plaintext loopback requests.
 
-## 8E: policy contract
+## Policy and redaction
 
 `gateway.transforms` is an ordered array. Every matching rule runs. Match
 `model` (normalized pattern), `provider` and/or `endpoint`. See
@@ -124,7 +138,8 @@ Only successful upstream completion publishes, requiring `[DONE]` for SSE.
 Invalid or oversized events skip caching without blocking the response. This
 collector expects one JSON value per SSE data line. A miss uses ExHub's `.`
 fallback. Explicit reasoning is not overwritten. Nothing persists across restarts.
-## 8F — protocol boundaries
+
+## Protocol conversion and boundaries
 
 The incoming endpoint identifies the client format. Explicit provider targets:
 
@@ -160,7 +175,7 @@ response; do not treat HTTP 200 alone as successful completion. No replay.
 Native observation does not replace the forwarded bytes. The Chat reasoning
 cache remains scoped to native Chat routes.
 
-## 8G — optional operational ledger
+## Optional usage ledger
 
 The SQLite writer starts only for a configured `usage_db`. The database must
 be in a private owner-only directory. WAL, a single writer and a bounded queue
@@ -180,7 +195,8 @@ reports sum known costs only and count unpriced rows. Store only timestamp,
 client/provider/model labels, token counts, estimate flag and cost. Do not
 include sensitive identifiers in labels. The report is all-time by tuple.
 Avoid combining these totals with ExHub's ledger for the same proxied requests.
-## 8H — process-local admission policy
+
+## Admission and routing policy
 
 `config/operations.json` illustrates the field names and sample rates. No limits
 are enabled unless configured. Generation POSTs share counters per client name
@@ -216,7 +232,7 @@ HTTP response proves connectivity, not credential validity. HTTP 401, 403 or
 30000 by default) across all pools sharing that secret. Rotation applies on the
 next request only. No periodic paid inference probes are issued.
 
-## 8I — management and lifecycle
+## Management and lifecycle
 
 `admin_socket` is an optional absolute Unix socket path in an existing private
 0700 owner directory. The socket mode is 0600. Local filesystem ownership is
@@ -248,6 +264,6 @@ the process exits; an external KeepAlive supervisor can start it again. Disable
 supervisor restart explicitly for planned downtime. A queued socket may see a
 connection reset on exit. Drain does not migrate active requests to another host.
 
-## ExHub migration
+## ExHub migration compatibility
 
 `requested_model` matches the original ID after recognized variant removal, before alias normalization. `model` matches the resolved ID. Keep distinct requested IDs in separate balancing groups even when they share a target. See [qualification limits](migration/QUALIFICATION.md).

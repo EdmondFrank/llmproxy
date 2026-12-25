@@ -1,6 +1,11 @@
 # llmproxy user guide
 
-llmproxy exposes a single authenticated API for model providers. **Using an existing gateway?** Start below. **Running your own?** See [Build and run](#build-and-run). The standalone gateway does not require ExHub. Its no-argument sidecar mode is a different service.
+llmproxy exposes a single authenticated API in front of one or more model providers. This guide covers both sides of that connection:
+
+- **Connecting to an existing gateway:** Start with [Connect a client](#connect-a-client).
+- **Running your own gateway:** Jump to [Build and run](#build-and-run).
+
+The standalone gateway does not require ExHub, Erlang, or Elixir. Its optional no-argument sidecar mode is a separate, unauthenticated legacy transport (see [SECURITY.md](SECURITY.md#authentication-and-credentials)).
 
 ## Connect a client
 
@@ -51,11 +56,11 @@ llm_request "$base/responses" -H 'Content-Type: application/json' \
   --data '{"model":"qwen3.8-flash","input":"Reply OK","stream":false}'
 ```
 
-The gateway also implements Anthropic Messages and Gemini formats. These require explicit compatible routes. Conversion is not lossless for every provider feature; see [protocol limits](DESIGN.md).
+The gateway also implements Anthropic Messages and Gemini formats. These require explicit compatible routes. Conversion is not lossless for every provider feature; see [protocol conversion and boundaries](DESIGN.md#protocol-conversion-and-boundaries).
 
 ## Build and run
 
-Use Zig 0.17, libc, pthreads, libcurl, SQLite 3 with JSON support, PCRE2 and pkg-config. Python 3 is required for the local tests. On macOS use the command-line developer tools. The first build may fetch the pinned otpz dependency. Run from the repository root:
+Use Zig 0.17, libc, pthreads, libcurl, SQLite 3 with JSON support, PCRE2 (`libpcre2-8`), libevent 2.1, and `pkg-config`. Python 3 is required for the local tests, and Node.js is optional for the dashboard UI and TypeScript adapter tests. On macOS, install Xcode Command Line Tools and `brew install pcre2 libevent sqlite curl pkg-config`. The first build may fetch the pinned otpz dependency. Run from the repository root:
 
 ```sh
 zig build -Doptimize=ReleaseSafe
@@ -105,6 +110,7 @@ Use a second shell with **only** the client credential and set `base=http://127.
 - [Operations example](config/operations.json): quotas, balancing, administration and persistence. Use absolute paths under an existing owner-only directory (0700) for `admin_socket` and `usage_db`.
 - [WireGuard](README.md#optional-wireguard-access-macos): opt-in second listener for macOS. No wildcard bind. Changing listeners requires a restart.
 - [Configuration schema](config/schema.json) and [design](DESIGN.md): fields, routing order, conversion, limits and reload behavior.
+- [Security policy](SECURITY.md) and [contributing guide](CONTRIBUTING.md): deployment boundaries and development workflow.
 
 ## Troubleshooting
 
