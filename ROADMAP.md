@@ -1,20 +1,24 @@
-# Gateway roadmap
+# Roadmap
 
-- **8A–8C foundation:** versioned configuration, includes, validation, CLI,
-  named providers, routing, model variants, client authorization and credential
-  pools on the existing Unix transport. Standalone mode is not deployed.
-- **8D implemented:** loopback HTTP and private Unix listeners, explicit outbound
-  proxy policy and active transfer limits per provider. No non-local exposure.
-- **8E implemented:** policy transforms, text redaction and client-scoped Chat reasoning restoration.
-- **8F foundation:** native and opt-in cross-format text and function calls; extend coverage of provider-specific semantics before migration.
-- **8G foundation:** bounded usage tracking, SQLite storage and grouped statistics; add reconciliation and retention before using for billing.
-- **8H implemented:** process-local admission controls, passive health, grouped
-  load balancing and credential cooldown. Persistent multi-process enforcement
-  and active provider probes are future work.
-- **8I implemented:** private admin socket, metrics, validated runtime reload
-  for stable identities, key-reference changes and bounded draining.
-- **8J measured, migration blocked:** [qualification](migration/QUALIFICATION.md)
-  records HY4 accounting and credential review gaps.
-- **8K:** native SSE termination fixed; 120 waves at 500 active streams passed.
-- **9:** separately approved migration. Do not route live generation traffic or
-  remove ExHub policy/observability until parity, isolation and rollback pass.
+## Shipped (0.9.x)
+
+- **Gateway core:** versioned JSON config with includes and schema, offline `config validate` and `config check`, model aliases and modifiers, client-scoped authorization, credential pools, and per-client model/endpoint ACLs.
+- **Protocols:** native OpenAI Chat, Responses, Anthropic Messages, and Gemini generate/stream endpoints, plus opt-in cross-protocol text and function-call conversion.
+- **Policy:** PII text redaction (on by default, no client opt-out), configurable transforms, and client/provider/model-namespaced Chat reasoning restoration.
+- **Operations:** loopback and private Unix socket listeners, optional macOS WireGuard /24 listener, process-local rate/token/budget admission, passive circuit breakers and key cooldowns, private `0600` admin socket, validated atomic reload, and bounded drain.
+- **Observability:** optional SQLite usage ledger, JSON/CSV export, opt-in access logging, and a separate authenticated usage dashboard.
+- **Client integrations:** opt-in gptel (Emacs) and AiderDesk adapters using secret-manager injection so editor processes never hold tokens.
+
+## Planned / under consideration
+
+- **Inbound TLS and reverse-proxy guidance:** reference deployment profiles with documented TLS termination boundaries (llmproxy itself remains loopback/tunnel-first).
+- **Durable and multi-process quota accounting:** persistent rate/budget counters and cross-process coordination.
+- **Active health checks and retention:** optional active provider probes and built-in retention policies for the usage ledger and access logs.
+- **Broader protocol fidelity:** expanded vendor-specific thinking, multimodal, and structured-output conversion with explicit compatibility matrices.
+- **Non-macOS portability:** verify and document non-macOS platforms beyond macOS (WireGuard listener integration is currently macOS-only).
+
+## Non-goals and invariants
+
+- Never automatically replay a dispatched generation.
+- Never silently treat a stream missing its protocol terminal marker as complete.
+- Never bind wildcard addresses by default or pass client authorization through as provider credentials.

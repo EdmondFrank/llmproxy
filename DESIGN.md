@@ -1,4 +1,4 @@
-# llmproxy 0.8 — gateway foundation
+# llmproxy — gateway design
 
 ## Two explicit modes
 
@@ -33,8 +33,10 @@ the old snapshot. Only preparation, not network I/O, holds a read lock.
 
 ## Request path
 
-1. `main.zig` selects the command. `io.c` requires an owner-only parent directory
-   for gateway mode. One HTTP request per connection, 16 KiB head and 8 MiB body.
+1. `main.zig` selects the command. `io.c` requires an owner-only (`0700`) parent
+   directory for every Unix socket listener (gateway and legacy sidecar) and
+   creates sockets under `umask(0077)`. One HTTP request per connection, 16 KiB
+   head and 8 MiB body.
 2. `gateway.zig` authenticates before reserving the request body. Supply exactly
    one `Authorization: Bearer ...` or `x-api-key` header. Every client token is
    independently generated, at least 24 printable non-space bytes; use high-entropy
@@ -89,8 +91,9 @@ active transfers across all threads, not an idle pool size), `connect_timeout_ms
 (8000), `request_timeout_ms` (600000), and `idle_timeout_ms` (120000, includes
 waiting for the first forwarded header). Saturation returns 503. The optional
 `proxy` is an explicit HTTP or HTTPS URL with host and port, no userinfo, path
-or embedded credentials. Ambient proxy variables are ignored. HTTPS uses system
-libcurl verification; a proxy failure never switches to a direct connection.
+or embedded credentials. Ambient proxy variables are ignored. HTTPS explicitly enables libcurl peer
+and hostname verification; `LLMPROXY_CA_BUNDLE` (absolute PEM path) optionally
+supplies a private CA trust bundle. A proxy failure never switches to a direct connection.
 Use trusted proxies only and avoid proxying plaintext loopback requests.
 
 ## 8E: policy contract
@@ -109,7 +112,7 @@ Provider `redact` defaults to true. PCRE2 scans message text, system prompts,
 Responses inputs, instructions and text blocks for common emails, phone numbers,
 card-like numbers, IDs, credential-like values and URLs. It uses category tags
 and neutralizes matched remote image URLs. No client opt-out. These heuristics
-can over- or under-match and are not full ExHub redaction parity. Tool arguments,
+can over- or under-match and are not exhaustive PII coverage. Tool arguments,
 opaque media, arbitrary metadata and upstream responses are not scrubbed.
 
 `restore_reasoning` applies only to Chat. Cache keys include authenticated client,

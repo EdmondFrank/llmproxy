@@ -1,16 +1,48 @@
 #!/bin/sh
+# Open the local usage dashboard and optionally copy its login token via envless.
+# macOS only (uses open, pbcopy, and pbpaste).
+# Configuration (all optional):
+#   LLMPROXY_DASHBOARD_URL      Dashboard URL. Default: http://127.0.0.1:9072/dashboard
+#   LLMPROXY_DASHBOARD_ENV      envless scope holding LLMPROXY_DASHBOARD_TOKEN. Default: llmproxy-dashboard
+#   LLMPROXY_ENVLESS_ROOT       envless vault root (or standard ENVLESS_ROOT).
+#   LLMPROXY_ENVLESS_BIN        envless executable. Default: envless on PATH or ~/.cargo/bin/envless
 set -eu
 ulimit -c 0
-url=http://127.0.0.1:9072/dashboard
+url=${LLMPROXY_DASHBOARD_URL:-http://127.0.0.1:9072/dashboard}
+# Match the whole authority before starting any credential helper.
+if [ "$(printf '%s' "$url" | LC_ALL=C /usr/bin/tr -d '[:space:]')" != "$url" ] ||
+   ! printf '%s' "$url" | LC_ALL=C /usr/bin/grep -Eq '^https?://(127[.]0[.]0[.]1|localhost)(:[0-9]{1,5})?/dashboard$'; then
+  echo "Invalid LLMPROXY_DASHBOARD_URL" >&2
+  exit 64
+fi
 case "${1:-}" in
   '') exec /usr/bin/open "$url" ;;
   --copy) ;;
   *) echo 'Usage: llmproxy-dashboard [--copy]' >&2; exit 2 ;;
 esac
+scope=${LLMPROXY_DASHBOARD_ENV:-llmproxy-dashboard}
+case "$scope" in
+  *[!A-Za-z0-9_.-]*|"") echo "llmproxy-dashboard: invalid LLMPROXY_DASHBOARD_ENV" >&2; exit 64 ;;
+esac
+envless_bin=${LLMPROXY_ENVLESS_BIN:-}
+if [ -z "$envless_bin" ]; then
+  if command -v envless >/dev/null 2>&1; then
+    envless_bin=$(command -v envless)
+  else
+    envless_bin="$HOME/.cargo/bin/envless"
+  fi
+fi
+
 # Explicit opt-in only: clipboard managers may retain copied material.
 /usr/bin/open "$url"
-exec /usr/bin/env -i HOME="$HOME" ENVLESS_ROOT="${LLMPROXY_ENVLESS_ROOT:-$HOME/.config/envless}" PATH=/usr/bin:/bin \
-  "$HOME/.cargo/bin/envless" exec --env=llmproxy-dashboard -- /opt/homebrew/bin/python3 -c '
+set --
+vault_root=${LLMPROXY_ENVLESS_ROOT:-${ENVLESS_ROOT:-}}
+if [ -n "$vault_root" ]; then set -- "$@" "ENVLESS_ROOT=$vault_root"; fi
+if [ -n "${SOPS_AGE_KEY_FILE:-}" ]; then set -- "$@" "SOPS_AGE_KEY_FILE=$SOPS_AGE_KEY_FILE"; fi
+exec /usr/bin/env -i HOME="$HOME" \
+  PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
+  "$@" \
+  "$envless_bin" exec --env="$scope" -- python3 -c '
 import os, subprocess, time
 secret = os.environ.pop("LLMPROXY_DASHBOARD_TOKEN").encode()
 subprocess.run(["/usr/bin/pbcopy"], input=secret, check=True)

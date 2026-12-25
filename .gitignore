@@ -1,19 +1,56 @@
+# Build and cache outputs
 .zig-cache/
 zig-out/
-__pycache__/
 zig-pkg/
+build/
+__pycache__/
+*.py[cod]
 .ruff_cache/
+.pytest_cache/
+.mypy_cache/
+node_modules/
+*.tsbuildinfo
+
+# Migration and runtime artifacts
 migration/generated*/
+*.sqlite*
+*.db
+*.db-*
+*.db3
+*.wal
+*.shm
+*.pid
+*.sock
+*.log
+*.log.*
+*.access.jsonl
+*.access.jsonl.*
+
+# Local secrets, keys, and certificates
 .env
 .env.*
 .envless/
 *.env.enc
-*.sqlite*
-*.db
-*.sock
-*.log*
-*.access.jsonl*
 *.pem
 *.key
+*.p12
+*.pfx
+*.keychain
+*.keychain-db
+*.age
+*.sops*
+
+# Local configuration and private runbooks
 config/local*.json
+local/
+.local/
+private/
+secrets/
+
+# Tooling and editor state
+.aider-desk/
+.agent-shell/
+*.swp
+*.swo
+*~
 .DS_Store

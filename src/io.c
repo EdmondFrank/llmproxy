@@ -37,7 +37,7 @@ bool need_drain(void) { return drain_signal!=0; }
 void begin_drain(void) { atomic_store(&draining,true); }
 unsigned connections(void) { return atomic_load(&connected); }
 unsigned busy_count(size_t i) { return atomic_load(&active[i]); }
-static const char *origin, *path;
+static const char *origin, *path, *ca_bundle;
 static atomic_bool stop;
 static void interrupt(int sig) { (void)sig; if (drain_signal) stop=1; else drain_signal=1; }
 bool stopping(void) { return atomic_load(&stop); }
@@ -46,15 +46,19 @@ int start_listener(const char *configured, uint16_t port) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     path = configured ? configured : getenv("LLM_SOCKET");
     origin = configured ? "https://unused.invalid" : getenv("LLM_ORIGIN");
+    ca_bundle = getenv("LLMPROXY_CA_BUNDLE");
+    if (ca_bundle && (!*ca_bundle || ca_bundle[0] != '/' || strlen(ca_bundle) >= 4096)) return -1;
     if (!path || (*path && path[0] != '/') || (!*path && !port) || strlen(path) >= sizeof addr.sun_path || !origin) return -1;
     bool tls = !strncmp(origin, "https://", 8);
     if (!tls && strncmp(origin, "http://127.0.0.1:", 17)) return -1;
     const char *host = origin + (tls ? 8 : 7);
     if (!*host || strspn(host,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-") != strlen(host)) return -1;
-    if (configured && *configured) {
+    if (*path) {
         char parent[sizeof addr.sun_path];
         strcpy(parent, path);
-        *strrchr(parent, '/') = 0;
+        char *slash = strrchr(parent, '/');
+        if (!slash) return -1;
+        if (slash == parent) slash[1] = 0; else *slash = 0;
         struct stat st;
         if (lstat(parent, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) return -1;
     }
@@ -398,6 +402,9 @@ bool transfer(struct stream *s, const char *url, const char **headers, size_t co
     }
     s->proxy = NULL;
     SET(NOSIGNAL, 1L);
+    SET(SSL_VERIFYPEER, 1L);
+    SET(SSL_VERIFYHOST, 2L);
+    if (ca_bundle) SET(CAINFO, ca_bundle);
     SET(CONNECTTIMEOUT_MS, s->admission ? (long)s->connect_ms : 8000L);
     SET(TIMEOUT_MS, s->admission ? (long)s->timeout_ms : 600000L);
     if (!s->admission) {

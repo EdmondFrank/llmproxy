@@ -132,10 +132,11 @@ class Tests(unittest.TestCase):
                 r.read()
 
     def test_wrong_socket_mapping(self):
-        c = Client('local')
-        c.request('POST', '/v1/responses', b'{}', {'X-Exhub-Origin': 'https://other.invalid'})
-        with c.getresponse() as response:
-            self.assertEqual(response.status, 400)
+        for header in ('X-Llmproxy-Origin', 'X-Exhub-Origin'):
+            c = Client('local')
+            c.request('POST', '/v1/responses', b'{}', {header: 'https://other.invalid'})
+            with c.getresponse() as response:
+                self.assertEqual(response.status, 400)
 
     def test_bad_path(self):
         with request('https://example.invalid/') as r:

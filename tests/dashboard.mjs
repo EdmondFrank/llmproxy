@@ -1,10 +1,12 @@
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-const { chromium } = createRequire(homedir() + "/code/aider-desk/package.json")(
-  "playwright",
+// Resolves from the current package tree by default, or from a supplied package.json
+// (for example an AiderDesk checkout) via LLMPROXY_PLAYWRIGHT_REQUIRE.
+const require = createRequire(
+  process.env.LLMPROXY_PLAYWRIGHT_REQUIRE || import.meta.url,
 );
+const { chromium } = require("playwright");
 const browser = await chromium.launch({ channel: "chrome" });
 try {
   const page = await browser.newPage();

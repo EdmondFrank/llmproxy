@@ -1,19 +1,19 @@
 # Gateway access logging · 0.9.2
 
-Opt in with top-level `"access_log": true` alongside `usage_db`. Disabled by default. The gateway and dashboard must both run the new build and read the same config. Upgrade the scheduled importer binary too: older strict parsers reject the new field. Changing the flag requires process replacement, not hot reload. Do not deploy without authorization; preserve the old config and service binaries for rollback. Restore the prior config before going back to old binaries.
+Opt in with top-level `"access_log": true` alongside `usage_db`. Disabled by default. The gateway and dashboard must both run a build supporting this option and read the same config. Upgrade any scheduled usage importer binary too: older strict parsers reject the new field. Changing the flag requires process replacement, not hot reload; preserve the old config and binary for rollback.
 
-Logs are named by appending `.access.jsonl` to the ledger filename. Example after enabling on the production Mac:
+Logs are named by appending `.access.jsonl` to the ledger filename. Point `root` at the private directory holding your `usage_db` ledger:
 
 ```sh
-root="$HOME/Library/Application Support/llmproxy/gateway"
+root=/path/to/private/ledger-dir
 tail -F "$root/usage.sqlite.access.jsonl"
 # Recent failures and cancellations:
 tail -n 500 "$root/usage.sqlite.access.jsonl" | jq -c 'select(.outcome != "completed")'
 # Dropped records (since process start):
-curl -q --noproxy '*' -fsS --unix-socket "$root/admin.sock" http://localhost/metrics | grep llmproxy_access_log_dropped_total
+curl -q --noproxy '*' -fsS --unix-socket /path/to/private/admin.sock http://localhost/metrics | grep llmproxy_access_log_dropped_total
 ```
 
-The original `~/Library/Logs/llmproxy/{service,error}.log` files remain lifecycle logs. This feature does not log dashboard sign-ins or importer actions.
+Service-manager lifecycle logs (stdout/stderr from your init system) are separate from this access log. This feature does not log dashboard sign-ins or importer actions.
 
 ## Interpreting a record
 
@@ -29,4 +29,4 @@ Open **Logs** after signing in. The authenticated `GET /api/usage/logs` tail rea
 
 ## Verification
 
-Run `DASHBOARD_BROWSER=1 zig build test -Doptimize=ReleaseSafe` and `python3 bench/qualify.py --dashboard --access-log --waves 28` after a ReleaseSafe build. The benchmark uses local mock providers and checks rotation, cancellations, upstream errors, stream interruption, and usage reconciliation.
+Run `DASHBOARD_BROWSER=1 zig build test -Doptimize=ReleaseSafe` (with Playwright available; see [dashboard docs](dashboard.md#qualification)) and `python3 bench/qualify.py --dashboard --access-log --waves 28` after a ReleaseSafe build. The benchmark uses local mock providers and checks rotation, cancellations, upstream errors, stream interruption, and usage reconciliation.

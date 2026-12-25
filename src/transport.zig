@@ -108,7 +108,7 @@ fn request(alloc: mem.Allocator, ctx: *anyopaque, origin: []const u8, buf: []con
         const colon = mem.indexOfScalar(u8, line, ':') orelse return error.Invalid;
         const key = line[0..colon];
         // A stale socket mapping must not send credentials to a different provider.
-        if (eq(key, "x-exhub-origin") and !mem.eql(u8, mem.trim(u8, line[colon + 1 ..], " \t"), origin)) return error.Invalid;
+        if ((eq(key, "x-llmproxy-origin") or eq(key, "x-exhub-origin")) and !mem.eql(u8, mem.trim(u8, line[colon + 1 ..], " \t"), origin)) return error.Invalid;
         if (eq(key, "content-encoding") or eq(key, "transfer-encoding")) return error.Invalid;
         for ([_][]const u8{ "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "content-type", "accept", "openai-organization", "openai-project", "openai-beta", "x-client-request-id", "x-failover-enabled", "x-package", "x-package-id", "x-goog-api-key" }) |name| {
             if (eq(key, name)) {

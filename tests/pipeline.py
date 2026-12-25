@@ -159,7 +159,7 @@ class Pipeline(unittest.TestCase):
             self.invalid(invalid)
 
     def test_wireguard_validation(self):
-        uid = "00000000-0000-0000-0000-000000000000"
+        uid = "11111111-2222-4333-8444-555555555555"
         for addr in (
             "0.0.0.0",
             "::",
@@ -191,7 +191,7 @@ class Pipeline(unittest.TestCase):
         doc["server"] = dict(
             http_port=local_port,
             wireguard=dict(
-                service_id="00000000-0000-0000-0000-000000000000", address="10.23.0.21"
+                service_id="11111111-2222-4333-8444-555555555555", address="10.23.0.21"
             ),
         )
         candidate = file.with_name("vpn.json")

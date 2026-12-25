@@ -1,7 +1,8 @@
 """Opt-in Pi 1.5 smoke: no production changes or logged credentials.
 
---direct uses an injected Moark test key. --pooled is a distinct, explicit
-ExHub compatibility run. Neither path retries the other on failure.
+--direct uses an injected provider test key (--key-env, default GITEE_AI_TEST_TOKEN).
+--pooled is a distinct, explicit ExHub compatibility run. Neither path retries
+the other on failure.
 """
 
 import argparse
@@ -36,6 +37,16 @@ parser.add_argument(
     default="qwen3.6-flash",
     choices=["qwen3.6-flash", "qwen3.8-flash", "hy4-flash"],
 )
+parser.add_argument(
+    "--base-url",
+    default=None,
+    help="Override the direct provider base URL (default: https://api.moark.com/v1)",
+)
+parser.add_argument(
+    "--key-env",
+    default="GITEE_AI_TEST_TOKEN",
+    help="Environment variable holding the direct provider API key",
+)
 args = parser.parse_args()
 api = "openai-responses" if args.responses else "openai-completions"
 endpoint = "responses" if args.responses else "chat"
@@ -49,9 +60,9 @@ provider = dict(
     protocol="openai",
     convert=args.responses,
     models=[model],
-    base_url="https://api.moark.com/v1"
+    base_url=(args.base_url or "https://api.moark.com/v1")
     if args.direct
-    else "http://127.0.0.1:9069/openai/v1",
+    else (args.base_url or "http://127.0.0.1:9069/openai/v1"),
 )
 config = dict(
     providers=[provider],
@@ -68,14 +79,14 @@ config = dict(
 )
 env = {"SMOKE_CLIENT": client}
 if args.direct:
-    if not os.getenv("GITEE_AI_TEST_TOKEN"):
-        parser.error("Inject GITEE_AI_TEST_TOKEN")
-    env["GITEE_AI_TEST_TOKEN"] = os.environ["GITEE_AI_TEST_TOKEN"]
+    if not os.getenv(args.key_env):
+        parser.error(f"Inject {args.key_env} (or pass --key-env NAME)")
+    env[args.key_env] = os.environ[args.key_env]
     provider["pool"] = "test"
     config["credential_pools"] = [
         dict(
             name="test",
-            credentials=[dict(name="test", secret="env:GITEE_AI_TEST_TOKEN")],
+            credentials=[dict(name="test", secret=f"env:{args.key_env}")],
         )
     ]
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:

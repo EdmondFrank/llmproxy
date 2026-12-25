@@ -1,10 +1,38 @@
 #!/bin/sh
 # gptel passes a body and a response-size marker. Rebuild the entire curl
 # command, so neither user curl settings nor another URL can receive the key.
+# Configuration (all optional):
+#   LLMPROXY_BASE_URL      Gateway /v1 base (HTTPS, or http://127.0.0.1). Default: http://127.0.0.1:9071/v1
+#   LLMPROXY_EMACS_ENV     envless scope name. Default: llmproxy-emacs
+#   LLMPROXY_ENVLESS_ROOT  envless vault root (or standard ENVLESS_ROOT). Unset uses envless default.
+#   LLMPROXY_ENVLESS_BIN   envless executable. Default: envless on PATH or ~/.cargo/bin/envless
 set -eu
-export ENVLESS_ROOT="${LLMPROXY_ENVLESS_ROOT:-$HOME/.config/envless}"
+
+base=${LLMPROXY_BASE_URL:-http://127.0.0.1:9071/v1}
+while [ "${base%/}" != "$base" ]; do base=${base%/}; done
+# Match the whole authority before starting any credential helper.
+if [ "$(printf '%s' "$base" | LC_ALL=C /usr/bin/tr -d '[:space:]')" != "$base" ] ||
+   ! printf '%s' "$base" | LC_ALL=C /usr/bin/grep -Eq '^(https://[A-Za-z0-9.-]+|http://127[.]0[.]0[.]1)(:[0-9]{1,5})?/v1$'; then
+  echo "Invalid LLMPROXY_BASE_URL" >&2
+  exit 64
+fi
+scope=${LLMPROXY_EMACS_ENV:-llmproxy-emacs}
+case "$scope" in
+  *[!A-Za-z0-9_.-]*|"") echo "llmproxy-emacs: invalid LLMPROXY_EMACS_ENV" >&2; exit 64 ;;
+esac
+
+envless_root=${LLMPROXY_ENVLESS_ROOT:-${ENVLESS_ROOT:-}}
+envless_bin=${LLMPROXY_ENVLESS_BIN:-}
+if [ -z "$envless_bin" ]; then
+  if command -v envless >/dev/null 2>&1; then
+    envless_bin=$(command -v envless)
+  else
+    envless_bin="$HOME/.cargo/bin/envless"
+  fi
+fi
+
 if [ "$#" = 1 ] && [ "$1" = models ]; then
-  set -- --fail --max-time 6 http://127.0.0.1:9071/v1/models
+  set -- --fail --max-time 6 "$base/models"
 else
   body= marker= target=
   while [ "$#" -gt 0 ]; do
@@ -12,7 +40,7 @@ else
       -d\{*) body=${1#-d} ;;
       --data-binary) shift; body=$1 ;;
       '-w('*'%{size_header})') marker=${1#-w} ;;
-      http://127.0.0.1:9071/v1/chat/completions) target=$1 ;;
+      "$base/chat/completions") target=$1 ;;
     esac
     shift
   done
@@ -20,6 +48,11 @@ else
   set -- --compressed --no-buffer --dump-header - --header 'Content-Type: application/json' \
     --write-out "$marker" --data-binary "$body" "$target"
 fi
-exec "$HOME/.cargo/bin/envless" exec --env=llmproxy-emacs -- /usr/bin/curl -q \
+
+if [ -n "$envless_root" ]; then
+  ENVLESS_ROOT=$envless_root
+  export ENVLESS_ROOT
+fi
+exec "$envless_bin" exec --env="$scope" -- /usr/bin/curl -q \
   --silent --noproxy '*' --connect-timeout 4 --variable '%LLMPROXY_EMACS_TOKEN' \
   --expand-header 'Authorization: Bearer {{LLMPROXY_EMACS_TOKEN}}' "$@"

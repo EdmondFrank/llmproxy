@@ -1,5 +1,5 @@
 // AiderDesk Lite extension. The SDK gets no real key: only the scoped curl
-// child expands the bearer header, after choosing a fixed loopback endpoint.
+// child expands the bearer header, after choosing a validated gateway endpoint.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -7,8 +7,24 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
 const home = homedir();
-const sdk = createRequire(join(home, 'code/aider-desk/package.json'));
-const base = 'http://127.0.0.1:9071/v1';
+// Override when AiderDesk is checked out elsewhere or installed globally.
+const sdk = createRequire(
+  process.env.LLMPROXY_AIDERDESK_PACKAGE_JSON ?? import.meta.url,
+);
+const base = (process.env.LLMPROXY_BASE_URL ?? 'http://127.0.0.1:9071/v1').replace(/\/+$/, '');
+const parsedBase = new URL(base);
+if (
+  (parsedBase.protocol !== 'https:' &&
+    !(parsedBase.protocol === 'http:' && parsedBase.hostname === '127.0.0.1')) ||
+  base !== parsedBase.origin + '/v1' ||
+  parsedBase.username ||
+  parsedBase.password ||
+  parsedBase.pathname !== '/v1' ||
+  parsedBase.search ||
+  parsedBase.hash
+) {
+  throw new Error('LLMPROXY_BASE_URL must be an HTTPS URL or loopback HTTP URL ending in /v1');
+}
 const nativeGpt = (id: string) => id === 'gpt-reserve' || /^gpt-[0-9]/.test(id);
 const endpoints = new Set(['/models', '/chat/completions', '/responses']);
 
@@ -17,12 +33,14 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
   if (!endpoints.has(path) || String(url) !== base + path) throw new Error('Unexpected llmproxy endpoint');
   const signal = init.signal ?? undefined;
   signal?.throwIfAborted();
+  const scope = process.env.LLMPROXY_AIDERDESK_ENV ?? 'llmproxy-aiderdesk';
   const args = [
     'exec',
-    '--env=llmproxy-aiderdesk',
+    `--env=${scope}`,
     '--',
     '/usr/bin/curl',
     '-q',
+    '--globoff',
     '--silent',
     '--no-buffer',
     '--noproxy',
@@ -56,8 +74,17 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
     }
     args.push('--header', 'Content-Type: application/json', '--data-binary', '@-');
   }
-  const child = spawn(join(home, '.cargo/bin/envless'), [...args, base + path], {
-    env: { HOME: home, ENVLESS_ROOT: process.env.ENVLESS_ROOT || '', PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
+  // The SDK only sees a dummy key; envless injects the scoped client token solely into curl.
+  const envlessBin = process.env.LLMPROXY_ENVLESS_BIN ?? 'envless';
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: [join(home, '.cargo/bin'), process.env.PATH ?? '/usr/bin:/bin'].join(':'),
+  };
+  const vaultRoot = process.env.LLMPROXY_ENVLESS_ROOT ?? process.env.ENVLESS_ROOT;
+  if (vaultRoot) env.ENVLESS_ROOT = vaultRoot;
+  if (process.env.SOPS_AGE_KEY_FILE) env.SOPS_AGE_KEY_FILE = process.env.SOPS_AGE_KEY_FILE;
+  const child = spawn(envlessBin, [...args, base + path], {
+    env,
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: true,
   });
@@ -178,7 +205,7 @@ export default class LlmproxyExtension {
             }));
             return { success: models.length > 0, models };
           } catch {
-            return { success: false, models: [], error: 'Check llmproxy availability and the llmproxy-aiderdesk environment.' };
+            return { success: false, models: [], error: `Check llmproxy availability and the ${process.env.LLMPROXY_AIDERDESK_ENV ?? 'llmproxy-aiderdesk'} secret-manager scope.` };
           }
         },
         createLlm(_profile: unknown, model: { id: string }) {

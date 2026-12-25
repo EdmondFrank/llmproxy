@@ -51,4 +51,8 @@ pub fn build(b: *std.Build) void {
     dashboard.addFileArg(b.path("tests/dashboard.py"));
     dashboard.addArtifactArg(exe);
     tests.dependOn(&dashboard.step);
+    const integrations = b.addSystemCommand(&.{"python3"});
+    integrations.addFileArg(b.path("tests/integrations.py"));
+    integrations.addArtifactArg(exe);
+    tests.dependOn(&integrations.step);
 }

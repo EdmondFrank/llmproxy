@@ -32,7 +32,7 @@ for origin in (
                     break
                 time.sleep(0.01)
             client = Client("localhost")
-            client.request("GET", "/v1/models", headers={"x-exhub-origin": origin})
+            client.request("GET", "/v1/models", headers={"x-llmproxy-origin": origin})
             with client.getresponse() as response:
                 print(
                     origin,

@@ -1,8 +1,9 @@
 // Opt-in direct provider smoke; makes real requests. No AiderDesk tasks or settings modified.
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-const req = createRequire(homedir() + '/code/aider-desk/package.json');
+const req = createRequire(
+  process.env.LLMPROXY_AIDERDESK_PACKAGE_JSON || import.meta.url,
+);
 const file = fileURLToPath(new URL('aiderdesk.ts', import.meta.url));
 const ext = await req('jiti').createJiti(file).import(file);
 const { streamText, tool, jsonSchema, stepCountIs } = req('ai');

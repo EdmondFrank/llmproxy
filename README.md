@@ -86,17 +86,24 @@ bounded draining. See DESIGN.md for admission semantics, limits and restrictions
 
 ## Optional Pi integration (real generation; not part of `zig build test`)
 
-Port 9070 is occupied by ExHub on the development machine. Use `--port` to
-change the temporary loopback port from 9071. Pi runs in an isolated temporary
-home, using its OpenAI provider override with the client token in its environment.
-No bridge, MCP, user tools, session storage, or user config changes. `--tool`
-opts into a single fixed-output local extension to test a multi-turn tool call.
+Use `--port` to choose an unused temporary loopback port (default 9071). Pi runs
+in an isolated temporary home with its own settings directory, using its OpenAI
+provider override with the client token in its environment. No bridge, MCP,
+session storage, or user config changes. `--tool` opts into a single
+fixed-output local extension to test a multi-turn tool call.
+
+Inject a funded provider API key into the test process using your secret manager
+of choice (here via [`envless`](https://github.com/biliboss/envless), or export
+`GITEE_AI_TEST_TOKEN` yourself):
 
 ```sh
-# Direct Moark: requires a funded test key injected into this process.
-ENVLESS_ROOT=/path/to/private/envless-vault envless exec -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct
+# Direct upstream: requires a funded test key in GITEE_AI_TEST_TOKEN (override with --key-env).
+export ENVLESS_ROOT=/path/to/private/envless-vault
+envless exec --env=dev -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct --port 19071
+# Override the direct origin/model if needed:
+# envless exec -- python3 tests/pi_smoke.py zig-out/bin/llmproxy --direct --base-url https://provider.example.com/v1 --key-env MY_PROVIDER_KEY
 # Separate compatibility test; requires a trusted ExHub on loopback:9069.
-python3 tests/pi_smoke.py zig-out/bin/llmproxy --pooled --tool
+python3 tests/pi_smoke.py zig-out/bin/llmproxy --pooled --tool --port 19071
 ```
 
 Add `--responses` to test Pi Responses → Chat conversion. Successful smoke runs
@@ -116,16 +123,21 @@ LLM_SOCKET="$sockdir/proxy.sock" LLM_ORIGIN=http://127.0.0.1:8080 zig-out/bin/ll
 ```
 
 Use `curl --unix-socket /path/to/proxy.sock http://local/v1/models` in
-another shell. SIGINT/SIGTERM stops the service. Use a dedicated 0700
-parent, absolute socket path, and trusted mock origin without a path. No
-application authentication: access to this socket grants upstream access.
-No vault, PII scrubbing or accounting here. Do not send real prompts or keys.
+another shell. SIGINT/SIGTERM stops the service. Use a dedicated `0700` owner-only
+parent (enforced by the binary), an absolute socket path, and a trusted mock origin
+without a path. There is **no client authentication** in this mode and client
+`Authorization` headers are forwarded to the configured origin: anyone who can
+reach the socket can use the upstream. No PII scrubbing or accounting runs here.
+Do not use it for real prompts or provider keys; prefer `serve --config` instead.
 
 ## Transport contract
 
-* One origin per process. HTTPS uses libcurl default certificate and hostname
-  checks; cleartext is limited to IPv4 loopback. No redirects or ambient proxy.
-  TLS has not been integration-tested. No external downloads required.
+* One origin per process. HTTPS explicitly enables libcurl peer certificate and
+  hostname verification (`SSL_VERIFYPEER`/`SSL_VERIFYHOST`), with self-signed CA
+  coverage in `tests/integrations.py`. Cleartext upstream HTTP is limited to
+  `127.0.0.1`. For upstreams signed by a private CA, set `LLMPROXY_CA_BUNDLE` to an
+  absolute PEM CA bundle path (`CURLOPT_CAINFO`); never point it at an untrusted
+  bundle. No redirects or ambient proxy. No external downloads required.
 * `src/main.zig`: otpz one_for_one supervisor, four gen_server workers owning
   pthread handles, periodic health checks. Native crashes affect the process.
 * `src/io.c`: four otpz-supervised libcurl multi loops, each up to 192 active
@@ -142,64 +154,25 @@ No vault, PII scrubbing or accounting here. Do not send real prompts or keys.
   are re-chunked as received; a stalled client pauses its transfer. No
   full-response collection. A truncated response never gets a final chunk.
 
-## ExHub migration contract (not yet implemented)
+## Optional ExHub migration and benchmarks (external checkout required)
 
-Keep routing, provider secrets and policy in ExHub. Pass final authorized,
-redacted bytes only. Never accept an upstream URL from a downstream request.
+Standalone `llmproxy` does not require ExHub (an external Elixir/Erlang LLM gateway)
+or Erlang/Elixir. If you operate an ExHub installation and want to migrate routes
+or compare transport behavior, the optional tools in `migration/` and
+`bench.py`/`bench.exs` work against a **local ExHub checkout and release build**
+that you supply:
 
-| Existing path | Required parity before switching |
-| --- | --- |
-| `router.ex` OpenAI GET/POST wildcard | Preserve resolved target, path/query, provider auth pool, aliases, model variants, reasoning effort, tool messages and provider overrides. Keep audio separate. |
-| `/v1/responses` | Fixed upstream path; no temperature insertion. |
-| Anthropic wildcard and `/v1/messages` | Preserve auth/version, conversions and event semantics. Do not reroute local token counting. |
-| Groq, Google, Cohere, Samba, BailianCloud | Explicit per-provider paths, headers, model-specific transforms, proxy policy and TLS compatibility. Not covered by the single-origin prototype. |
-| `proxy_plug.ex` | Preserve redaction and opt-out policy; replace full-stream collection only after incremental usage, estimate fallback and reasoning cache tests. |
-| `proxy_client.ex` | Preserve cancellation and pool isolation. Add tests for TLS, outbound HTTPS proxy, overload, slow clients, errors and restart before cutover. |
-
-No automatic replay of requests. A future backend switch should affect new
-requests only and default to Elixir. Require equivalent end-to-end workloads
-before claiming any performance gain.
-
-## Existing baseline
-
-From ExHub root with development Erlang first on PATH:
-
-```sh
-python3 /path/to/llmproxy/bench.py
-MIX_ENV=test mix test --no-start test/exhub/proxy*_test.exs test/exhub/router/
-```
-
-`bench.py` uses a local HTTP mock. 10 warmups then 100 sequential 64 KiB GETs
-through `Exhub.ProxyClient.request_stream/1` to full consumption: p50 224 µs,
-p95 302 µs in one local run. Excludes router, usage tracking and downstream
-writes. Not comparable to Unix socket round trips. Existing suite: 9 doctests,
-149 tests, one failure at `test/exhub/router/config_test.exs:343` (pool selection).
-## Phase 4: shared response semantics
-
-`Exhub.HTTP.ResponseObserver` runs in ExHub, not in the transport. This keeps
-usage and private reasoning inside the existing trust boundary, without a
-second copy of provider rules in Zig. Both backends must produce the same
-status/header/chunk/error events. The observer supports OpenAI Chat and
-Responses, Anthropic message updates and Google usageMetadata. It limits
-one JSON document or SSE event to 1 MiB, and Kimi/MiMo reasoning to a
-separate 1 MiB budget; overflow can lose cache entries and cause estimated
-counts. Missing output uses a byte-based approximation. Only successful,
-fully enumerated streams publish. Zig contract tests cover forwarding the
-resolved Chat, Responses and Anthropic Messages requests to a mock. No
-live providers or ExHub-to-Zig routing are enabled by this phase.
-## Phase 7A qualification
-
-Active stream regions are anonymous mappings released at disconnect. Each
-multi loop limits cached connections to 16, independent of active admission.
-`python3 probe.py zig-out/bin/llmproxy` is **opt-in external network** access:
-it checks three public model-list endpoints without credentials or prompts.
-The ExHub `EXHUB_TEST_LLMPROXY` suite tests an untrusted TLS peer locally.
-ExHub's `:canary` mode is limited to sampled model-list GETs; see its
-`docs/modules/llm-proxy.md`. Do not route live requests by default.
-
-## ExHub migration
-
-[ExHub migration qualification](migration/QUALIFICATION.md) and [rollback plan](migration/ROLLBACK.md). The generated candidate is for offline review, not deployment.
+- [Offline route migration](migration/ROLLOUT.md), [qualification gates](migration/QUALIFICATION.md),
+  and [rollback boundaries](migration/ROLLBACK.md). Exports and generated candidates
+  stay in private `0700` directories (gitignored) and are verified offline against
+  local mocks (`python3 migration/verify.py PRIVATE_EXPORT_DIR`).
+- [ExHub daily usage import](migration/TOKEN_USAGE.md) for the usage ledger and dashboard.
+- `python3 bench.py` (run from an ExHub checkout with development Erlang/Elixir on
+  `PATH`) measures ExHub's `Exhub.ProxyClient` against a local HTTP mock via
+  `bench.exs`. It is not part of `zig build test` and never contacts an external service.
+- `python3 probe.py zig-out/bin/llmproxy` is an **opt-in external network** check of
+  three public `/v1/models` endpoints (OpenAI, Anthropic, Moark) without credentials;
+  never run it in offline CI expecting zero external connections.
 
 ## Optional WireGuard access (macOS)
 
@@ -208,8 +181,13 @@ Replace the placeholder UUID with the WireGuard.app service from `scutil --nc li
 and use the local tunnel address. Restart the standalone gateway after changes.
 
 ```json
-{"http_port":9071,"wireguard":{"service_id":"00000000-0000-0000-0000-000000000000","address":"10.23.0.21"}}
+{"http_port":9071,"wireguard":{"service_id":"11111111-2222-4333-8444-555555555555","address":"10.23.0.21"}}
 ```
+
+Here `service_id` is a placeholder UUID for illustration — replace it with your
+actual WireGuard service UUID from `scutil --nc list`. `address` must be a
+private IPv4 host address (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`)
+other than `.0` or `.255` on the local tunnel interface.
 
 A missing or mismatched tunnel leaves the local API available. The gateway
 retries automatically. Only hosts within the same /24 can use this listener.
@@ -217,3 +195,7 @@ Verify peer routes through WireGuard before sending a gateway bearer token:
 HTTP itself is not TLS. Never distribute provider credentials. Administration
 and metrics stay on the private Unix socket. Remove `wireguard` and restart
 to disable tunnel access.
+
+## Security and license
+
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting and deployment security boundaries. Licensed under the [MIT License](LICENSE).
