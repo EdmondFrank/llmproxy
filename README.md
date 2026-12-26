@@ -33,7 +33,7 @@ llmproxy runs on loopback or a private tunnel by default. It is designed for a w
 - **System libraries:** libcurl, SQLite 3 (with JSON support), PCRE2 (`libpcre2-8`), and libevent 2.1, discoverable via `pkg-config`.
 - **Python 3** (3.11+ recommended) for tests. Optional Node.js tests cover the dashboard UI and TypeScript client adapter and are skipped when Node is unavailable.
 
-The default build fetches a pinned `otpz` revision and verifies its content hash via `build.zig.zon`. To build against a local sibling checkout for compatibility testing, pass `-Dotpz=../otpz` (the release dependency pin is not changed).
+The default build fetches a pinned `otpz` revision and verifies its content hash via `build.zig.zon`. To build against a local sibling checkout for compatibility testing, pass `-Dotpz=../otpz` (the release dependency pin is not changed). See [otpz application qualification](docs/otpz-qualification.md).
 
 llmproxy is tested on macOS. Non-macOS platforms are not yet fully qualified (see the [roadmap](ROADMAP.md)), and the optional WireGuard listener integration is macOS-only.
 

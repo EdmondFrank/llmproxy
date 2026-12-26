@@ -3,7 +3,7 @@
     .version = "0.9.4",
     .fingerprint = 0xaf4a6e2bafe32f0a,
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{ .otpz = .{ .url = "git+https://github.com/EdmondFrank/otpz.git#f2e8952c3c535ade27cb776084862e2ba68147cd", .hash = "otpz-0.1.0-q4RZJH7eDgD_H91G8z8RyZIZeicW1UtiRCI-R6DiBLnp", .lazy = true } },
+    .dependencies = .{ .otpz = .{ .url = "git+https://github.com/EdmondFrank/otpz.git#1b734e54904d6c7fe4d8ace4e03a400229f10309", .hash = "otpz-0.1.0-q4RZJDjbFgCQtYoIluKHNAPVUe5u9aRgaZZw7liF8Q0M", .lazy = true } },
     .paths = .{
         "src",
         "config",

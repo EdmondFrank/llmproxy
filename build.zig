@@ -2,11 +2,16 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Register before lazyDependency can return early on a clean checkout.
+    const curl_prefix = b.option([]const u8, "curl-prefix", "Installation prefix of a poll-capable libcurl");
     const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    const otpz = if (b.option([]const u8, "otpz", "Local otpz source override")) |src|
-        b.createModule(.{ .root_source_file = b.path(src).path(b, "src/root.zig"), .target = target, .optimize = optimize })
-    else
-        (b.lazyDependency("otpz", .{ .target = target, .optimize = optimize }) orelse return).module("otpz");
+    const otpz = if (b.option([]const u8, "otpz", "Local otpz source override")) |src| local: {
+        const module = b.createModule(.{ .root_source_file = b.path(src).path(b, "src/root.zig"), .target = target, .optimize = optimize });
+        const options = b.addOptions();
+        options.addOption(bool, "tls", false);
+        module.addOptions("otpz_options", options);
+        break :local module;
+    } else (b.lazyDependency("otpz", .{ .target = target, .optimize = optimize }) orelse return).module("otpz");
     mod.addImport("otpz", otpz);
     if (target.result.os.tag == .macos) {
         mod.linkFramework("SystemConfiguration", .{});
@@ -23,7 +28,7 @@ pub fn build(b: *std.Build) void {
     }
     mod.linkSystemLibrary("libevent", .{ .use_pkg_config = .force });
     mod.linkSystemLibrary("sqlite3", .{});
-    if (b.option([]const u8, "curl-prefix", "Installation prefix of a poll-capable libcurl")) |prefix| {
+    if (curl_prefix) |prefix| {
         mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "include" }) });
         mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ prefix, "lib" }) });
         mod.linkSystemLibrary("curl", .{ .use_pkg_config = .no });
