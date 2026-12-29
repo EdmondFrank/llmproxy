@@ -56,6 +56,9 @@ static bool rotate(void) {
 
 static bool append(const struct access_record *r) {
     char line[ACCESS_LINE], cost[48]="null", first[32]="null", input[32]="null", output[32]="null", reason[64]="null";
+    char last[32]="null", timeout[48]="null";
+    if (r->upstream_bytes) snprintf(last,sizeof last,"%llu",(unsigned long long)r->last_upstream_ms);
+    if (r->timeout_reason) snprintf(timeout,sizeof timeout,"\"%s\"",r->timeout_reason);
     if (r->reason[0]) snprintf(reason,sizeof reason,"\"%s\"",r->reason);
     if (r->first) snprintf(first,sizeof first,"%llu",(unsigned long long)r->first_ms);
     if (r->measured) {
@@ -67,10 +70,14 @@ static bool append(const struct access_record *r) {
         "{\"ts\":%lld,\"request_id\":\"%s\",\"client\":\"%s\",\"provider\":\"%s\","
         "\"model\":\"%s\",\"endpoint\":\"%s\",\"status\":%u,\"upstream_status\":%u,"
         "\"outcome\":\"%s\",\"reason\":%s,\"stream\":%s,\"ttft_ms\":%s,\"duration_ms\":%llu,"
+        "\"timeout_reason\":%s,\"last_upstream_activity_ms\":%s,\"upstream_bytes_received\":%llu,"
+        "\"downstream_bytes_sent\":%llu,\"terminal_event_seen\":%s,"
         "\"input\":%s,\"output\":%s,\"estimated\":%s,\"cost_usd\":%s}\n",
         (long long)r->ts,r->id,r->client,r->provider,r->model,r->endpoint,
         r->status,r->upstream,r->outcome,reason,r->streaming?"true":"false",first,
-        (unsigned long long)r->duration_ms,input,output,
+        (unsigned long long)r->duration_ms,timeout,last,(unsigned long long)r->upstream_bytes,
+        (unsigned long long)r->downstream_bytes,!r->streaming?"null":r->terminal_seen?"true":"false",
+        input,output,
         !r->measured?"null":r->estimated?"true":"false",cost);
     if (n<=0 || (size_t)n>=sizeof line) return false;
     if (fd<0 && !open_current()) return false;

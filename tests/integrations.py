@@ -448,6 +448,60 @@ class AiderDeskExtensionTests(unittest.TestCase):
             if probe.returncode != 0:
                 self.skipTest("node cannot execute the extension test harness")
 
+    def test_transport_diagnostics(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            pkg = root / "node_modules" / "@ai-sdk" / "openai-compatible"
+            pkg.mkdir(parents=True)
+            (pkg / "index.js").write_text(
+                "exports.createOpenAICompatible = opts => () => opts;"
+            )
+            script = root / "fake-envless"
+            harness = root / "diagnostics.mjs"
+            harness.write_text(
+                """import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+const mod = await import(process.env.LLMPROXY_EXTENSION_URL);
+const chat = new mod.default().getProviders().find(p => p.id === 'llmproxy');
+const api = chat.strategy.createLlm({}, {id: 'test-model'});
+async function run(cmd, signal) {
+  writeFileSync(process.env.LLMPROXY_ENVLESS_BIN,
+    '#!/bin/sh\\ncat >/dev/null\\necho private-marker >&2\\n' + cmd, {mode: 0o700});
+  const res = await api.fetch(api.baseURL + '/chat/completions', {
+    method: 'POST', body: '{}', signal,
+  });
+  return res.text();
+}
+await assert.rejects(run('exit 7'), /headers .*connection failed .*exit 7/);
+await assert.rejects(run('exit 28'), /headers .*timed out .*exit 28/);
+await assert.rejects(run('exit 0'), /incomplete headers/);
+await assert.rejects(run('kill -TERM $$'), /terminated by SIGTERM/);
+const interim = "printf 'HTTP/1.1 100 Continue\\\\r\\\\n\\\\r\\\\nHTTP/1.1 200 OK\\\\r\\\\n\\\\r\\\\nok'";
+assert.equal(await run(interim), 'ok');
+const partial = "printf 'HTTP/1.1 200 OK\\\\r\\\\n\\\\r\\\\npartial'; exit 18";
+await assert.rejects(run(partial), /response stream .*partial transfer .*exit 18/);
+const controller = new AbortController();
+const pending = run('exec sleep 10', controller.signal);
+setTimeout(() => controller.abort(), 100);
+await assert.rejects(pending, {name: 'AbortError'});
+"""
+            )
+            result = subprocess.run(
+                [self.node, *self.node_args, str(harness)],
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": os.environ.get("HOME", directory),
+                    "LLMPROXY_ENVLESS_BIN": str(script),
+                    "LLMPROXY_AIDERDESK_PACKAGE_JSON": str(root / "package.json"),
+                    "LLMPROXY_EXTENSION_URL": (ROOT / "integrations/aiderdesk.ts").as_uri(),
+                },
+                capture_output=True,
+                timeout=8,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            self.assertIn(b"llmproxy response stream", result.stderr)
+            self.assertNotIn(b"private-marker", result.stderr + result.stdout)
+
     def test_skips_interim_100_continue_header(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)

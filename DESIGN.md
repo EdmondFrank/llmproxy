@@ -285,3 +285,19 @@ The private admin `/metrics` endpoint reports `llmproxy_event_scratch_peak_bytes
 At startup the gateway probes the linked libcurl with a readable pipe duplicated at or above `FD_SETSIZE`. Some macOS builds implement `curl_multi_poll` with `select`: even one high-numbered socket can invalidate an entire worker's poll. If the probe fails, reject unsupported listener descriptors, close new out-of-range clients before reading them, and refuse high upstream sockets before connecting. A tunnel duplicate that cannot be polled is closed and retried without broadening its binding. This guard protects existing streams but does not increase capacity. Use a poll-capable libcurl for high concurrency. No dispatched generation is replayed.
 
 The private `/metrics` endpoint reports `llmproxy_curl_fd_limited`, cumulative `llmproxy_curl_fd_rejections_total`, multi poll/perform error counters and worker starts, exits, unexpected exits, connections discarded at unexpected exit, and active connections per worker sampled at poll time. Unexpected exits log only worker index, stage, curl multi result and connection count. Four starts are expected at boot; additional starts indicate replacements.
+
+## Streaming diagnostics
+
+With `access_log` enabled, use `outcome` rather than HTTP status to check completion.
+`timeout_reason` distinguishes `request_deadline` after gateway response headers,
+`upstream_idle`, and downstream read/write stalls. `pre_header_timeout` may be a
+connect or total deadline; standalone transfers use `curl_timeout`. These are
+fixed labels, not libcurl error strings. A readable downstream socket after the
+request may indicate EOF or pipelining, not necessarily a user cancellation.
+
+`upstream_bytes_received` counts accepted body bytes without paused replays.
+`last_upstream_activity_ms` is the elapsed time from request start to the last
+accepted body chunk, or null before any body. `downstream_bytes_sent` includes
+HTTP headers and framing written to the client socket. `terminal_event_seen`
+records the protocol parser's observation, not delivery or successful accounting;
+it is null for non-streaming requests. No prompt or response data is recorded.

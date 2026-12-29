@@ -195,6 +195,43 @@ class ControlFixture(unittest.TestCase):
             return raw if kwargs.get("stream") else json.loads(raw) if raw else None
 
 
+class StreamTimeouts(ControlFixture):
+    def start_proxy(self, pass_fds):
+        self.doc.update(usage_db=str(self.root / "usage.sqlite"), access_log=True)
+        self.save()
+        super().start_proxy(pass_fds)
+
+    def check_timeout(self, reason, **transport):
+        # Hold the HTTP 200 stream open after seven bytes. Only one timer can win.
+        self.providers[1]["transport"] = transport
+        self.reload()
+        with self.assertRaises(http.client.IncompleteRead):
+            self.call(stream=True)
+        self.server.resume.set()
+        log = self.root / "usage.sqlite.access.jsonl"
+        for _ in range(200):
+            if log.exists() and log.stat().st_size:
+                break
+            time.sleep(0.01)
+        row = json.loads(log.read_text())
+        self.assertEqual(row["status"], 200)
+        self.assertEqual(row["outcome"], "timeout")
+        self.assertEqual(row["timeout_reason"], reason)
+        self.assertEqual(row["reason"], reason)
+        self.assertIs(row["terminal_event_seen"], False)
+        self.assertEqual(row["upstream_bytes_received"], 7)
+        self.assertLess(row["last_upstream_activity_ms"], row["duration_ms"])
+        self.assertGreater(row["downstream_bytes_sent"], 7)
+        self.assertIsNone(row["output"])
+        self.assertEqual(len(self.server.hits), 1)
+
+    def test_idle(self):
+        self.check_timeout("upstream_idle", idle_timeout_ms=300, request_timeout_ms=5000)
+
+    def test_total(self):
+        self.check_timeout("request_deadline", idle_timeout_ms=5000, request_timeout_ms=300)
+
+
 class HighDescriptors(ControlFixture):
     high_descriptors = True
 

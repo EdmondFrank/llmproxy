@@ -13,6 +13,9 @@ struct access_record {
     char id[33];
     char client[257], provider[257], model[257], endpoint[16], reason[48];
     uint64_t start_ms, first_ms, duration_ms;
+    uint64_t upstream_bytes, downstream_bytes, last_upstream_ms;
+    bool terminal_seen;
+    const char *timeout_reason;
     int64_t ts, input, output;
     double cost;
     unsigned status, upstream;

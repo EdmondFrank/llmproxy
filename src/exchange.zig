@@ -14,6 +14,7 @@ const Buf = std.ArrayList(u8);
 const cap = 1024 * 1024;
 extern fn set_exchange(ctx: *anyopaque, x: *Exchange, convert: bool) void;
 extern fn converted_write(ctx: *anyopaque, data: [*]const u8, len: usize) bool;
+extern fn terminal_seen(ctx: *anyopaque) void;
 extern fn first_output(ctx: *anyopaque) void;
 extern fn charge_stream(ctx: *anyopaque, input: i64, output: i64, cost: f64, estimated: bool, limited: bool) void;
 extern fn usage_add(client: [*:0]const u8, provider: [*:0]const u8, model: [*:0]const u8, input: i64, output: i64, estimated: bool, cost: f64) void;
@@ -187,9 +188,13 @@ const Exchange = struct {
             } else if (self.up != self.down) return error.UnsupportedContent;
         }
     }
+    fn terminal(self: *Exchange) void {
+        self.done = true;
+        if (self.stream) terminal_seen(self.ctx);
+    }
     fn decode(self: *Exchange, raw: Str) !void {
         if (eq(raw, "[DONE]")) {
-            if (self.up == .chat) self.done = true;
+            if (self.up == .chat) self.terminal();
             return;
         }
         var scratch = @import("event_scratch.zig").Scope.begin();
@@ -225,7 +230,7 @@ const Exchange = struct {
                     if (eq(s(delta, "type"), "input_json_delta")) try self.collectTool(idx, "", "", s(delta, "partial_json")) else if (eq(s(delta, "type"), "text_delta")) try self.fragment(a, s(delta, "text")) else if (self.down != self.up) return error.UnsupportedContent;
                 }
                 if (eq(s(delta, "stop_reason"), "max_tokens") or eq(s(v, "stop_reason"), "max_tokens")) self.limited = true;
-                if (eq(kind, "message_stop")) self.done = true;
+                if (eq(kind, "message_stop")) self.terminal();
             },
             .responses => {
                 if (!self.stream) for (p.items(f(v, "output")), 0..) |item, i| {
@@ -236,13 +241,13 @@ const Exchange = struct {
                 const index = p.num(f(v, "output_index")) orelse 0;
                 if (eq(kind, "response.output_item.added") and eq(s(item, "type"), "function_call")) try self.collectTool(index, s(item, "call_id"), s(item, "name"), s(item, "arguments"));
                 if (eq(kind, "response.function_call_arguments.delta")) try self.collectTool(index, "", "", s(v, "delta"));
-                if (eq(kind, "response.completed") or eq(kind, "response.incomplete")) self.done = true;
+                if (eq(kind, "response.completed") or eq(kind, "response.incomplete")) self.terminal();
                 if (eq(kind, "response.incomplete") or eq(s(v, "status"), "incomplete")) self.limited = true;
             },
             .gemini => {
                 const candidate = p.first(f(v, "candidates"));
                 try self.collectParts(a, f(f(candidate, "content"), "parts"));
-                if (s(candidate, "finishReason").len != 0) self.done = true;
+                if (s(candidate, "finishReason").len != 0) self.terminal();
                 if (eq(s(candidate, "finishReason"), "MAX_TOKENS")) self.limited = true;
             },
         }

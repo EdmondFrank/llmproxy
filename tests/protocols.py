@@ -421,6 +421,15 @@ with (
     assert all(r["client"] == "editor" for r in successes)
     assert all(r["ttft_ms"] is None for r in successes if not r["stream"])
     streamed = [r for r in successes if r["stream"] and r["model"].endswith("-test")]
+    assert all(r["terminal_event_seen"] is None for r in logs if not r["stream"])
+    assert all(
+        r["terminal_event_seen"] is True
+        and r["timeout_reason"] is None
+        and r["upstream_bytes_received"] > 0
+        and r["downstream_bytes_sent"] > 0
+        and 0 <= r["last_upstream_activity_ms"] <= r["duration_ms"]
+        for r in streamed
+    )
     assert len(streamed) == 16 and all(
         0 <= r["ttft_ms"] <= r["duration_ms"] for r in streamed
     )

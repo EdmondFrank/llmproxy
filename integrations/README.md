@@ -40,6 +40,13 @@ The curl adapter rebuilds only the intended request to `LLMPROXY_BASE_URL` and d
 
 ## AiderDesk Lite
 
+The adapter gives generation requests 630 seconds, leaving 30 seconds beyond
+the gateway's default total deadline. Model discovery uses 8 seconds. If the SDK
+reports a failed HTTP 200 response, check the adapter's stream warning and the
+private gateway access log. The adapter reports only elapsed time, stage and
+transport exit information, never subprocess stderr. Do not automatically retry
+an interrupted generation.
+
 Install `aiderdesk.ts` as `~/.aider-desk/extensions/llmproxy/index.ts` (or your AiderDesk extension directory). The extension resolves `@ai-sdk/openai` and `@ai-sdk/openai-compatible` from `LLMPROXY_AIDERDESK_PACKAGE_JSON` when set, otherwise relative to the extension. If the packages are not available there, point `LLMPROXY_AIDERDESK_PACKAGE_JSON` at a `package.json` whose `node_modules` contains those packages.
 
 Select **llmproxy Chat** or **llmproxy Responses** in a new Agent task. Existing providers, tasks and settings are not remapped.

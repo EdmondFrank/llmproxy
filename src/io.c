@@ -304,6 +304,7 @@ void access_route(struct stream *s,const char *provider,size_t pn,const char *mo
     label(s->log.endpoint,sizeof s->log.endpoint,endpoint,en);
     s->log.streaming=stream;
 }
+void terminal_seen(struct stream *s) { s->log.terminal_seen=true; }
 void first_output(struct stream *s) {
     if (!s->log.first && s->log.streaming) {
         s->log.first_ms=now_ms()-s->log.start_ms;
@@ -351,6 +352,11 @@ static void detach(struct stream *s) {
     s->body_len = 0;
 }
 
+static void timeout_stream(struct stream *s, const char *reason) {
+    s->log.outcome="timeout";
+    if (!s->log.timeout_reason) s->log.timeout_reason=reason;
+}
+
 static void discard(struct loop *loop, unsigned i) {
     struct stream *s = loop->slots[i];
     struct access_record *r=&s->log;
@@ -365,6 +371,7 @@ static void discard(struct loop *loop, unsigned i) {
         else if (r->limited) r->outcome="limited";
         else r->outcome="completed";
     }
+    if (!r->reason[0] && r->timeout_reason) reject_reason(s,r->timeout_reason,strlen(r->timeout_reason));
     access_submit(r);
     detach(s);
     free(s->converted);
@@ -395,7 +402,7 @@ bool correlation_header(struct stream *s) {
 
 static void reject(struct stream *s, int status, const char *reason) {
     s->log.status=status;
-    if (reason) label(s->log.reason, sizeof s->log.reason, reason, strlen(reason));
+    if (reason && !s->log.timeout_reason) reject_reason(s,reason,strlen(reason));
     const char *msg = status == 429 ? "429 Too Many Requests" :
                       status == 401 ? "401 Unauthorized" :
                       status == 403 ? "403 Forbidden" :
@@ -453,6 +460,18 @@ bool configure_upstream(struct stream *s, size_t provider, uint32_t limit, uint3
     return true;
 }
 
+// Count only accepted body bytes. libcurl redelivers a paused chunk on resume.
+static size_t receive_body(char *ptr, size_t size, size_t count, void *ctx) {
+    size_t accepted=on_body(ptr,size,count,ctx);
+    struct response *response=ctx;
+    struct access_record *log=&response->ctx->log;
+    if (accepted && accepted==size*count && log->id[0]) {
+        log->upstream_bytes+=accepted;
+        log->last_upstream_ms=now_ms()-log->start_ms;
+    }
+    return accepted;
+}
+
 bool transfer(struct stream *s, const char *url, const char **headers, size_t count, bool post) {
     CURL *easy = s->easy = curl_easy_init();
     if (!easy) return false;
@@ -489,7 +508,7 @@ bool transfer(struct stream *s, const char *url, const char **headers, size_t co
     SET(HTTPHEADER, s->headers);
     SET(HEADERFUNCTION, on_header);
     SET(HEADERDATA, &s->response);
-    SET(WRITEFUNCTION, on_body);
+    SET(WRITEFUNCTION, receive_body);
     SET(WRITEDATA, &s->response);
     if (post) {
         SET(POSTFIELDSIZE, (long)s->body_len);
@@ -544,10 +563,17 @@ static bool receive_request(struct stream *s) {
     return true;
 }
 
+static bool retry_write(struct stream *s, ssize_t n) {
+    if (n<0 && (errno==EAGAIN || errno==EINTR)) return true;
+    if (!s->log.outcome && !s->log.reason[0]) reject_reason(s,"downstream_write",sizeof "downstream_write"-1);
+    return false;
+}
+
 static bool flush(struct stream *s) {
     if (s->start != s->end) {
         ssize_t n = write(s->fd, s->out + s->start, s->end - s->start);
-        if (n <= 0) return n < 0 && (errno == EAGAIN || errno == EINTR);
+        if (n <= 0) return retry_write(s,n);
+        s->log.downstream_bytes+=(size_t)n;
         s->start += n;
         s->deadline = now_ms() + IDLE_MS;
         if (s->start < s->end) return true;
@@ -555,7 +581,8 @@ static bool flush(struct stream *s) {
     }
     if (s->converted) {
         ssize_t n = write(s->fd,s->converted+s->converted_pos,s->converted_len-s->converted_pos);
-        if (n<=0) return n<0 && (errno==EAGAIN || errno==EINTR);
+        if (n<=0) return retry_write(s,n);
+        s->log.downstream_bytes+=(size_t)n;
         s->deadline=now_ms()+IDLE_MS;
         s->converted_pos+=(size_t)n;
         if (s->converted_pos<s->converted_len) return true;
@@ -584,7 +611,11 @@ static void completions(struct loop *loop) {
         bool ok = msg->data.result == CURLE_OK;
         s->completed=true;
         s->transport_error=!ok;
-        if (msg->data.result==CURLE_OPERATION_TIMEDOUT) s->log.outcome="timeout";
+        if (msg->data.result==CURLE_OPERATION_TIMEDOUT) {
+            // Before headers libcurl can hit either its connect or total deadline.
+            timeout_stream(s,!s->admission ? "curl_timeout" :
+                           s->response.committed ? "request_deadline" : "pre_header_timeout");
+        }
         else if (msg->data.result==CURLE_COULDNT_CONNECT) s->log.outcome="connect_error";
         else if (msg->data.result==CURLE_COULDNT_RESOLVE_HOST) s->log.outcome="dns_error";
         else if (msg->data.result==CURLE_SSL_CONNECT_ERROR || msg->data.result==CURLE_PEER_FAILED_VERIFICATION) s->log.outcome="tls_error";
@@ -670,13 +701,13 @@ static void *run(void *arg) {
         for (unsigned i = loop.count; i-- > 0;) {
             struct stream *s = loop.slots[i];
             if (s->phase == RUNNING && s->admission && !s->paused && now >= s->last_activity + s->idle_ms) {
-                s->log.outcome="timeout";
+                timeout_stream(s,"upstream_idle");
                 s->completed=true; s->transport_error=true;
                 if (!s->response.committed) reject(s, 502, "timeout");
                 else { detach(s); s->phase = DRAINING; }
             }
             if ((s->phase == READING || s->end || s->converted) && now >= s->deadline) {
-                s->log.outcome="timeout";
+                timeout_stream(s,s->phase==READING ? "downstream_read" : "downstream_write");
                 discard(&loop,i);
             } else if (!flush(s)) discard(&loop,i);
         }
@@ -713,7 +744,11 @@ static void *run(void *arg) {
             if (!(fds[i].revents & CURL_WAIT_POLLIN)) continue;
             struct stream *s = loop.slots[i];
             // One request per socket: further readability means EOF or pipelining.
-            if (s->phase != READING || !receive_request(s)) discard(&loop, i);
+            if (s->phase != READING || !receive_request(s)) {
+                if (!s->log.outcome && !s->log.reason[0])
+                    reject_reason(s,"downstream_closed_or_pipelined",sizeof "downstream_closed_or_pipelined"-1);
+                discard(&loop, i);
+            }
         }
         for (unsigned j = clients; j < count; j++) {
             if (!(fds[j].revents & CURL_WAIT_POLLIN)) continue;

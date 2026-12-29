@@ -48,7 +48,7 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
     '--connect-timeout',
     '4',
     '--max-time',
-    path === '/models' ? '8' : '310',
+    path === '/models' ? '8' : '630',
     '--variable',
     '%LLMPROXY_AIDERDESK_TOKEN',
     '--expand-header',
@@ -88,10 +88,30 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
     stdio: ['pipe', 'pipe', 'ignore'],
     detached: true,
   });
-  const finished = new Promise<boolean>((resolve) => {
-    child.once('error', () => resolve(false));
-    child.once('close', (code) => resolve(code === 0));
+  const started = Date.now();
+  // Never forward subprocess stderr: it may include vault or endpoint details.
+  let inputFailed = false;
+  const finished = new Promise<string | undefined>((resolve) => {
+    child.once('error', () => resolve('could not start transport'));
+    child.once('close', (code, killedBy) => {
+      if (killedBy) return resolve(`transport terminated by ${killedBy}`);
+      if (code === 0) return resolve(undefined);
+      const reason = code === 7 ? 'connection failed' : code === 28 ? 'timed out' :
+        code === 18 ? 'partial transfer' : 'transport failed';
+      resolve(`${reason} (exit ${code})`);
+    });
   });
+  async function checkTransport(stage: 'headers' | 'response stream') {
+    const failure = await finished;
+    signal?.throwIfAborted();
+    if (failure || inputFailed) {
+      const detail = inputFailed ? `stdin failed; ${failure ?? 'transport closed'}` : failure;
+      const message = `llmproxy ${stage} after ${Date.now() - started}ms: ${detail}`;
+      // The SDK may wrap a body error as "Failed to process successful response".
+      if (stage === 'response stream') console.warn(message);
+      throw new Error(message);
+    }
+  }
   function cancel() {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       try {
@@ -102,7 +122,10 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
     }
   }
   signal?.addEventListener('abort', cancel, { once: true });
-  child.stdin.on('error', cancel);
+  child.stdin.on('error', () => {
+    inputFailed = true;
+    cancel();
+  });
   child.stdin.end(body);
   const chunks = child.stdout[Symbol.asyncIterator]();
   try {
@@ -117,14 +140,20 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
         head = Buffer.concat([head, chunk.value]);
         end = head.indexOf('\r\n\r\n');
       }
-      if (end < 0 || end > 16384) throw new Error('llmproxy unavailable');
+      signal?.throwIfAborted();
+      if (end > 16384 || (end < 0 && head.length >= 16384)) throw new Error('llmproxy headers exceed 16 KiB');
+      if (end < 0) {
+        await checkTransport('headers');
+        throw new Error(`llmproxy incomplete headers after ${Date.now() - started}ms`);
+      }
       headers = head.subarray(0, end).toString('latin1');
       status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(headers)?.[1]);
       // Gateways that answer Expect: 100-continue make curl dump the interim
       // 1xx head before the real one; skip it instead of rejecting it.
       if (status >= 100 && status < 200 && interim++ < 4) {
         head = head.subarray(end + 4);
-        end = -1;
+        // curl can deliver the final headers and body in the same stdout read.
+        end = head.indexOf('\r\n\r\n');
         continue;
       }
       break;
@@ -135,7 +164,7 @@ async function gateway(url: string | URL | Request, init: RequestInit = {}): Pro
       try {
         if (head.length > end + 4) yield head.subarray(end + 4);
         for await (const chunk of chunks) yield chunk;
-        if (!(await finished)) throw new Error('Interrupted llmproxy response');
+        await checkTransport('response stream');
       } finally {
         signal?.removeEventListener('abort', cancel);
         cancel();
